@@ -1,0 +1,13 @@
+{
+  "name": "copilot-cache-keepalive",
+  "owner": { "name": "nitro", "url": "https://github.com/noxitro" },
+  "metadata": { "description": "cache-keepalive: cost-gated prompt cache keepalive for GitHub Copilot CLI." },
+  "plugins": [
+    {
+      "name": "cache-keepalive",
+      "source": "./",
+      "description": "Keeps the prompt cache warm while a session waits for you, only when your own usage history says it lowers total AI credits.",
+      "version": "0.1.0"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+# 依存パッケージは無いので、GitHub Actions の更新だけを見る。
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions:
+        group-by: dependency-name

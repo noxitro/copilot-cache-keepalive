@@ -1,0 +1,6 @@
+node_modules/
+*.log
+# 使用記録は個人の情報なので入れない
+*.db
+*.db-*
+*.jsonl

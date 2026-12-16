@@ -1,0 +1,9 @@
+{
+  "name": "cache-keepalive",
+  "description": "Keeps the prompt cache warm while a Copilot CLI session waits for you, only when your own usage history says it lowers total AI credits. /cache-keepalive scan shows the estimate without calling a model.",
+  "version": "0.1.0",
+  "author": { "name": "nitro", "url": "https://github.com/noxitro" },
+  "license": "MIT",
+  "keywords": ["prompt-cache", "ai-credits", "cost", "keepalive"],
+  "extensions": "extensions"
+}
