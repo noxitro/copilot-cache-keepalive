@@ -24,6 +24,13 @@ test("ターンの途中の空白は待機に数えない", () => {
   assert.deepEqual(episodes.map((e) => [e.gap, e.userTurns]), [[498, 1], [null, 2]]);
 });
 
+test("まだ待機中かもしれない会話は「戻らなかった」に数えない", () => {
+  const rows = [row(0, "user"), row(900, "user")];
+  const end = Date.parse(rows[1].created_at) / 1000;
+  assert.deepEqual(toEpisodes(rows, end + 60).episodes.map((e) => e.gap), [898]);
+  assert.deepEqual(toEpisodes(rows, end + 86400).episodes.map((e) => e.gap), [898, null]);
+});
+
 test("寿命の分からないモデルは外す", () => {
   assert.equal(toEpisodes([row(0, "user", { model: "gemini-4-carbon" })]).episodes.length, 0);
 });

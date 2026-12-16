@@ -45,7 +45,10 @@ export function dropTouches(rows, touches) {
   return out;
 }
 
-export function toEpisodes(rows) {
+// 終わっていない待機は、これだけ経つまで「戻らなかった」と数えない(replay.mjs の knownAt と同じ長さ)
+const OPEN_WAIT = 86400;
+
+export function toEpisodes(rows, now = Date.now() / 1000) {
   const bySession = new Map();
   for (const r of rows) (bySession.get(r.session_id) ?? bySession.set(r.session_id, []).get(r.session_id)).push(r);
   const out = [];
@@ -66,6 +69,7 @@ export function toEpisodes(rows) {
       const price = priceOf(details);
       if (!ttl || !price) continue;
       const end = Date.parse(a.created_at) / 1000;
+      if (!b && now - end < OPEN_WAIT) continue; // まだ待機中かもしれない。並行して開いている会話など
       const prefix = (a.input_tokens ?? 0) + (a.output_tokens ?? 0);
       out.push({
         session: a.session_id,
