@@ -43,7 +43,8 @@ export function openLedger(dir = join(copilotHome(), "cache-keepalive")) {
     },
     mode() {
       try {
-        return JSON.parse(readFileSync(config, "utf8")).mode ?? "auto";
+        const { mode } = JSON.parse(readFileSync(config, "utf8"));
+        return /^(auto|on|off)$/.test(mode) ? mode : "auto";
       } catch {
         return "auto";
       }

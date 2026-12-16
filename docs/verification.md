@@ -94,7 +94,18 @@ Copilot Fusion(GPT-6.1 Terra が担当)でも、保温の一言 4 回でモデ�
 - 実際の請求額で長期間比べた結果ではありません。
 - 保温で戻る割合が変わることや、フックなどの副作用の費用は入っていません。
 
-## 6. 調べた範囲
+## 6. 設定画面(canvas)で増える入力(実測)
+
+Copilot CLI 1.0.128-2、GPT-6 Luna。短い依頼を 1 回だけ送った時の入力トークン数です。canvas を表示できる環境として接続しました。
+
+| | 設定画面なし | 設定画面あり | 差 |
+| --- | --- | --- | --- |
+| ほかに canvas がない | 14,523 | 15,054 | 531 |
+| ほかに canvas が 1 つある | 15,043 | 15,083 | 40 |
+
+最初の 1 つで大きく増えるのは、canvas を扱うための道具の説明が加わるためと見ています(推測)。canvas を表示できない環境として接続すると、設定画面があっても 14,019 でした。
+
+## 7. 調べた範囲
 
 - Copilot 向けに同じことをするツールは、GitHub の検索では見つかりませんでした。Claude Code 向けは複数あります([ruodou233/claude-cache-keepalive](https://github.com/ruodou233/claude-cache-keepalive)、[brunoqgalvao/claude-cache-keepalive](https://github.com/brunoqgalvao/claude-cache-keepalive) など)。
 - 寿命を 1 時間に延ばしてほしいという要望が出ています([github/copilot-cli#5220](https://github.com/github/copilot-cli/issues/5220))。

@@ -178,9 +178,10 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
     onEvent,
     stop,
     refresh() {
-      if (!enabled()) stop("off");
-      else if (wait && last && !timer && !touching && last.expires > now()) arm();
+      if (!enabled()) return stop("off");
+      if (status === "off") status = "waiting for a turn";
+      if (wait && last && !timer && !touching && last.expires > now()) arm();
     },
-    status: () => ({ status, userTurns, last, step: last ? stepOf(last.ttl, options) : null, touched: wait?.touched ?? 0 }),
+    status: () => ({ status, next: timer ? last.expires - options.marginSec * 1000 : null, userTurns, last, step: last ? stepOf(last.ttl, options) : null, touched: wait?.touched ?? 0 }),
   };
 }

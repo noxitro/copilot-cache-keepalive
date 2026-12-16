@@ -17,7 +17,7 @@ GitHub Copilot CLI の plugin です。返事を待っている間にプロン�
 
 1 回の中断だけを見れば、効果は実測で確かめています。6 万トークンの会話を 7 分半空けた時、保温の費用込みで 0.568 → 0.128 クレジットでした。ただし、戻って来なかった時は保温の分だけ損をします。合計が減るかどうかは、その割合で決まります。
 
-自分の場合にどうなるかは、導入後に `/cache-keepalive scan` で確かめられます(モデルを呼ばないので、クレジットは減りません)。
+自分の場合にどうなるかは、導入後に設定画面か `/cache-keepalive scan` で確かめられます(モデルを呼ばないので、クレジットは減りません)。
 
 ## 導入
 
@@ -45,17 +45,29 @@ copilot plugin uninstall cache-keepalive@copilot-cache-keepalive
 
 ## 使い方
 
+### 画面で設定する
+
+<img src="docs/settings.png" width="360" alt="設定画面。今の状態、おまかせ・オン・オフの選択、直近 90 日の試算、これまでの実績が並ぶ">
+
+- Copilot app: セッションの canvas の一覧から「キャッシュの保温」を開きます。
+- Copilot CLI: `/cache-keepalive` と打つと、別の窓で開きます。
+
+選ぶとその場で保存され、開いているほかのセッションにも効きます。迷ったら「おまかせ」のままで構いません。
+
+### コマンドで設定する
+
 | コマンド | 動き |
 | --- | --- |
-| `/cache-keepalive` | 今の状態と、これまでの収支 |
+| `/cache-keepalive` | 設定画面を開き、今の状態とこれまでの収支を出す |
+| `/cache-keepalive status` | 画面を開かずに、状態と収支だけを出す |
 | `/cache-keepalive scan` | 直近 90 日の記録で、保温していたらいくら増減したかを計算する |
 | `/cache-keepalive auto` | 記録で黒字と言える時だけ保温する(既定) |
 | `/cache-keepalive on` | 記録による門を外す。1 回ごとの損得の判定と損失の上限は残る |
 | `/cache-keepalive off` | 保温しない |
 
-環境変数 `COPILOT_CACHE_KEEPALIVE` に `on` / `off` / `auto` を入れると、設定より優先します。
+環境変数 `COPILOT_CACHE_KEEPALIVE` に `on` / `off` / `auto` を入れると、設定より優先します。その間は、画面でもコマンドでも変えられません。
 
-`auto` が保温するのは、次の 3 つがそろった時です。
+画面の「おまかせ」は `auto` です。`auto` が保温するのは、次の 3 つがそろった時です。
 
 - 期限の近くまで続いた待機が 20 件以上ある
 - 過去の記録での差し引きが黒字
@@ -83,7 +95,8 @@ copilot plugin uninstall cache-keepalive@copilot-cache-keepalive
 - 保温は本物の依頼として送られます。ほかの拡張やフック、完了の通知が、そのたびに動くことがあります。
 - 保温の最中に続きを打つと、保温のやり取り(数十トークン)が履歴に残ることがあります。
 - 過去の記録は Copilot CLI 内部のファイル(`session-store.db`)から読みます。公開された仕様ではないので、更新で読めなくなることがあります。その時 `auto` は保温しません。
-- デスクトップアプリと VS Code では確かめていません。
+- 設定画面は、Copilot CLI に SDK でつないで、開くことと保存されることを確かめました。Copilot app と CLI の対話画面での見え方は、まだ確かめていません。VS Code は未確認です。
+- 設定画面(canvas)を使える環境では、モデルに渡る canvas の一覧の分だけ、依頼ごとの入力が増えます。ほかの canvas があれば約 40 トークン、これが最初の 1 つなら約 530 トークンです(実測。ほとんどはキャッシュから安く読まれます)。
 - Copilot CLI 本体にも、キャッシュの寿命を調整する実験的な機能の名前が見つかっています。本体が対応したら、この plugin は要らなくなります。
 
 ## 記録の置き場所
@@ -105,6 +118,7 @@ npm test
 | `extensions/cache-keepalive/history.mjs` | 使用記録の読み取り |
 | `extensions/cache-keepalive/controller.mjs` | 送信、履歴からの削除、安全装置 |
 | `extensions/cache-keepalive/ledger.mjs` | 収支の記録 |
+| `extensions/cache-keepalive/panel.mjs`、`ui/` | 設定画面 |
 
 ## ライセンス
 
