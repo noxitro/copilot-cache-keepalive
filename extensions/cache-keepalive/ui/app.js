@@ -67,6 +67,7 @@ async function post(path, body, failed) {
 }
 modes.addEventListener("change", (e) => post("mode", { mode: e.target.value }, "保存できませんでした。もう一度選んでください"));
 extend.addEventListener("click", (e) => {
+  if (e.detail > 1) return; // ダブルクリックの 2 回目は、入れ替わった「取りやめる」に当たる
   const { minutes } = e.target.dataset;
   if (minutes) post("extend", { minutes: Number(minutes) }, "変えられませんでした。もう一度押してください");
 });

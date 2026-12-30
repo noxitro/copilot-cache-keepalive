@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -57,4 +57,29 @@ test("合図: 書いたコマンドが会話に届き、頼んだ会話の返事
   writeFileSync(ledger.requests, '{"minutes": "30"}');
   await new Promise((r) => setTimeout(r, 900));
   assert.equal(got.length, 2);
+});
+
+test("合図: 書いた時だけ動く。属性や権限が変わっただけでは、残っている合図を使わない", async (t) => {
+  const file = join(temp(t), "extend.json");
+  writeFileSync(file, '{"minutes": 60}');
+  const got = [];
+  t.after(watchRequests(file, (x) => got.push(x.minutes)));
+  const pause = () => new Promise((r) => setTimeout(r, 900));
+  await pause();
+  for (const mode of [0o444, 0o644]) {
+    chmodSync(file, mode);
+    await pause();
+  }
+  assert.deepEqual(got, []);
+  writeFileSync(file, '{"minutes": 60}'); // 同じ中身でも、書けば合図になる
+  await pause();
+  assert.deepEqual(got, [60]);
+});
+
+test("extend.bat は、引数をそのまま渡す", { skip: process.platform !== "win32" }, async (t) => {
+  const home = temp(t);
+  const bat = fileURLToPath(new URL("../extensions/cache-keepalive/extend.bat", import.meta.url));
+  const code = await new Promise((r) => execFile("cmd.exe", ["/d", "/c", bat, "30分", "--session", "s1,s2"], { env: { ...process.env, COPILOT_HOME: home } }, (e) => r(e?.code ?? 0)));
+  assert.equal(code, 1); // 開いている会話が無い
+  assert.deepEqual(JSON.parse(readFileSync(openLedger(join(home, "cache-keepalive")).requests, "utf8")), { minutes: 30, session: ["s1", "s2"] });
 });

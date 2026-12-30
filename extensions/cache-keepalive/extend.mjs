@@ -20,8 +20,8 @@ export function minutesOf(text = "") {
 
 /** 合図を見張り、届くたびに act({ minutes, session }) を呼ぶ。session は ID かその配列で、無ければすべての会話。始める前からあった合図は使わない。 */
 export function watchRequests(file, act) {
-  watchFile(file, { interval: POLL, persistent: false }, (stat) => {
-    if (!stat.mtimeMs) return;
+  watchFile(file, { interval: POLL, persistent: false }, (stat, before) => {
+    if (!stat.mtimeMs || stat.mtimeMs === before.mtimeMs) return; // 消えただけか、属性などが変わっただけ
     try {
       const { minutes, session } = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
       if (validMinutes(minutes)) act({ minutes, session });

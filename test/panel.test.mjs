@@ -17,7 +17,7 @@ test("おまかせで見送る理由を、数字つきで 1 つだけ出す", ()
 test("controller の記録を、英語のまま画面に出さない", () => {
   for (const s of [
     "waiting for a turn", "turn in progress", "user message pending", "too late: cache already expired", "warm-up returned no usage",
-    "stopped: warm-ups did not hit the cache", "stopped: the warm-up did not hit the cache", "error: boom",
+    "stopped: warm-ups did not hit the cache", "stopped: the warm-up did not hit the cache", "stopped: work went on after the warm-up", "error: boom",
     "not warming: would-not-pay", "not warming: few-turns", "not warming: loss-limit", "not warming: max-touches", "not warming: no-ttl",
     "not warming: plan mode", "not warming: model_change", "not warming: compaction_complete", "not warming: cache lifetime or price unknown for this model",
     "timed: would-not-pay", "timed: not-needed", "timed: no-turn", "timed: done", "timed: cancelled",
@@ -27,6 +27,7 @@ test("controller の記録を、英語のまま画面に出さない", () => {
   }
   assert.equal(at("not warming: plan mode").title, "今回は保温しません");
   assert.match(at("next check at x", { next: Date.now() }).reason, /次の判定は \d+:\d\d/);
+  assert.equal(at("next check at x", { next: null }).reason, "いま保温しています"); // 送っている間は、次の時刻が無い
 });
 
 test("時間を決めた延長が動いていれば、設定によらず、いつまでかと見込みを出す", () => {
