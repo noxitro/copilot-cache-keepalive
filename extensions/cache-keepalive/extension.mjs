@@ -1,12 +1,14 @@
 // GitHub Copilot CLI の拡張。待機中のプロンプトキャッシュを、元が取れる見込みの時だけ保温する。
 //   /cache-keepalive          設定画面(canvas)を開く。今の状態と、これまでの収支も出す
+//   /cache-keepalive 60       この会話のキャッシュを、今から 60 分だけ延ばす(30分、1h などでもよい)。stop で取りやめる
 //   /cache-keepalive scan     手元の過去の記録で、保温していたらいくら増減したかを数える(モデルは呼ばない)
 //   /cache-keepalive auto     過去の記録で黒字と言える時だけ保温する(既定)
 //   /cache-keepalive on|off   記録によらず保温する / 一切しない
 import { createController } from "./controller.mjs";
+import { minutesOf, watchRequests } from "./extend.mjs";
 import { loadHistory } from "./history.mjs";
 import { openLedger } from "./ledger.mjs";
-import { describe, startPanel } from "./panel.mjs";
+import { describe, describeTimed, startPanel } from "./panel.mjs";
 import { DEFAULTS } from "./policy.mjs";
 import { lossProbability, replay } from "./replay.mjs";
 
@@ -34,10 +36,23 @@ const currentMode = () => forced ?? ledger.mode(); // 毎回読む。ほかの�
 const enabled = () => currentMode() === "on" || (currentMode() === "auto" && evidence);
 const setMode = (mode) => {
   ledger.setMode(mode);
-  controller?.refresh();
+  if (mode === "off") controller?.extend(0); // 動いている延長も取りやめる
+  else controller?.refresh();
 };
+const extend = (minutes) => controller?.extend(minutes);
+const extending = () => /pending|running/.test(controller?.status().timed?.state);
 
 const n = (x) => x.toFixed(2);
+const say = (text, level = "info") => void session.log(text, { level, ephemeral: true }).catch(() => {});
+const line = ({ title, reason }) => title + (reason && `(${reason})`);
+
+// 時間を決めた延長の様子が変わった時と、戻って来て収支が決まった時に知らせる
+function onTimed(timed, result) {
+  if (result) return say(`延長の結果: ${result.touches} 回の送信に ${n(result.spent)} クレジット使い、${n(result.saved)} クレジットの書き直しを防ぎました`);
+  ledger.add({ ev: "timed", t: Date.now() / 1000, session: session.sessionId, model: controller.status().last?.model, ...timed });
+  const running = timed.state === "running" ? `。送信は最大 ${timed.plan.touches} 回、${n(timed.plan.cost)} クレジット。PC がスリープすると止まります` : "";
+  say(line(describeTimed(timed)) + running, timed.state === "ended" && !/done|cancelled|not-needed/.test(timed.reason) ? "warning" : "info");
+}
 const scanText = () =>
   history.error
     ? `過去の記録を読めません: ${history.error}`
@@ -57,6 +72,7 @@ function statusText(c) {
   return [
     `モード: ${mode}${mode === "auto" ? (evidence ? "(過去の記録で黒字なので有効)" : "(過去の記録で黒字を確かめられないので待機)") : ""}`,
     `このセッション: ${s.status}${s.last ? ` / ${s.last.model}、文脈 ${s.last.prefix}、寿命 ${s.last.ttl} 秒` : ""}`,
+    ...(s.timed ? [`時間を決めた延長: ${line(describeTimed(s.timed))}`] : []),
     `これまでの実績: 送信 ${l.touches} 回(外れ ${l.misses})、使った額 ${n(l.spent)}、取り戻した額 ${n(l.saved)}、差し引き ${n(l.net)} クレジット`,
   ].join("\n");
 }
@@ -71,6 +87,8 @@ const panelState = () => {
   return {
     mode,
     locked: Boolean(forced),
+    extending: extending(),
+    extendLocked: forced === "off",
     ...describe({ mode, assessment, live }),
     estimate: history.credits > 0 ? { net: past.net, percent: (100 * past.net) / history.credits } : null,
     actual: { touches: l.touches, net: l.net },
@@ -84,7 +102,7 @@ const canvas = createCanvas?.({
   open: async () => {
     await assess();
     controller?.refresh();
-    panel ??= startPanel({ state: panelState, setMode }).catch((e) => {
+    panel ??= startPanel({ state: panelState, setMode, extend }).catch((e) => {
       panel = null;
       throw e;
     });
@@ -101,16 +119,22 @@ const options = {
   commands: [
     {
       name: "cache-keepalive",
-      description: "設定画面を開く。[status|scan|auto|on|off] — キャッシュの保温の状態と収支。scan は過去の記録で損得を数える(モデルは呼ばない)",
+      description: "設定画面を開く。[30分|1時間|stop] — 席を外す間だけキャッシュを延ばす。[status|scan|auto|on|off] — 保温の状態と設定。scan は過去の記録で損得を数える(モデルは呼ばない)",
       handler: async (ctx) => {
         const arg = (ctx.args ?? "").trim().toLowerCase();
+        const minutes = arg === "stop" ? 0 : minutesOf(arg);
+        if (minutes !== null) {
+          if (minutes && forced === "off") return say("環境変数 COPILOT_CACHE_KEEPALIVE で off に固定されているので、延長できません", "warning");
+          if (!minutes && !extending()) return say("動いている延長はありません");
+          return extend(minutes); // 結果は onTimed が知らせる
+        }
         if (/^(auto|on|off)$/.test(arg)) {
           if (forced) return void (await session.log("環境変数 COPILOT_CACHE_KEEPALIVE で固定されているので、変えられません", { level: "warning", ephemeral: true }));
           setMode(arg);
         } else if (!arg) {
           await openPanel().catch((e) => session.log(`設定画面を開けませんでした: ${e?.message ?? e}`, { level: "warning", ephemeral: true }));
         } else if (arg !== "scan" && arg !== "status") {
-          return void (await session.log("使い方: /cache-keepalive [status|scan|auto|on|off]", { level: "warning", ephemeral: true }));
+          return void (await session.log("使い方: /cache-keepalive [30分|1時間|stop|status|scan|auto|on|off]", { level: "warning", ephemeral: true }));
         }
         await session.log(arg === "scan" ? scanText() : statusText(controller), { ephemeral: true });
       },
@@ -120,5 +144,10 @@ const options = {
 // canvas を受けない版では、コマンドだけでつなぐ
 let hasCanvas = Boolean(canvas);
 const session = await (canvas ? joinSession({ ...options, canvases: { definitions: [canvas] } }).catch(() => ((hasCanvas = false), joinSession(options))) : joinSession(options));
-controller = createController({ session, ledger, enabled, gaps, log: (m) => void session.log(m, { level: "warning", ephemeral: true }) });
+controller = createController({ session, ledger, enabled, gaps, onTimed, log: (m) => say(m, "warning") });
 session.on((e) => controller.onEvent(e));
+// ほかのツールのボタンなどからの合図。キャッシュが残っていない会話は、何もしない
+watchRequests(ledger.requests, ({ minutes, session: ids }) => {
+  if (forced === "off" || ((ids ?? null) !== null && ![ids].flat().includes(session.sessionId))) return;
+  if (minutes ? controller.extendable() : extending()) extend(minutes);
+});

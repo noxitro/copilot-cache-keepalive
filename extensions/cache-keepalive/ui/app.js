@@ -1,6 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const main = document.querySelector("main");
 const modes = $("modes");
+const extend = $("extend");
 let saving = false;
 let saveError = "";
 
@@ -23,6 +24,12 @@ function render(s) {
   put("reason", s.reason);
   for (const radio of modes.querySelectorAll("input")) radio.checked = radio.value === s.mode;
   modes.disabled = s.locked;
+  const focused = document.activeElement;
+  for (const b of extend.querySelectorAll("button")) {
+    b.hidden = (b.dataset.minutes === "0") !== s.extending;
+    b.disabled = s.extendLocked;
+  }
+  if (extend.contains(focused) && focused.hidden) extend.querySelector("button:not([hidden])").focus(); // 押したボタンが入れ替わったら、代わりへ移す
   message(s.locked ? "環境変数 COPILOT_CACHE_KEEPALIVE で固定されています" : saveError, !s.locked && saveError !== "");
   put("estimate", s.estimate ? `${credits(s.estimate.net)}(${number.format(Math.abs(s.estimate.percent))}%)` : "記録なし");
   put("actual", s.actual.touches ? `${credits(s.actual.net)}(${s.actual.touches.toLocaleString("ja-JP")} 回)` : "まだありません");
@@ -38,24 +45,30 @@ async function load() {
     if (!saving) render(s);
   } catch {
     modes.disabled = true;
+    for (const b of extend.querySelectorAll("button")) b.disabled = true;
     message("接続が切れました。画面を開き直してください", true);
     main.hidden = false;
   }
 }
 
-modes.addEventListener("change", async (e) => {
+async function post(path, body, failed) {
   saving = true;
   saveError = "";
   try {
-    const r = await fetch("mode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: e.target.value }) });
+    const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!r.ok) throw new Error();
     render(await r.json());
     saving = false;
   } catch {
     saving = false;
-    saveError = "保存できませんでした。もう一度選んでください";
+    saveError = failed;
     await load();
   }
+}
+modes.addEventListener("change", (e) => post("mode", { mode: e.target.value }, "保存できませんでした。もう一度選んでください"));
+extend.addEventListener("click", (e) => {
+  const { minutes } = e.target.dataset;
+  if (minutes) post("extend", { minutes: Number(minutes) }, "変えられませんでした。もう一度押してください");
 });
 
 load();

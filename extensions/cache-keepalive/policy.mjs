@@ -13,8 +13,9 @@ export const DEFAULTS = Object.freeze({
   touchOutputTokens: 30, // 保温 1 回の出力(実測 4〜5。推論が付く場合を見て多めに置く)
   safety: 1.25, // 保温の費用をこの倍率で多めに見積もる
   priorWeight: 20, // 自分の記録が少ない間、事前の値に置く重み(件数に換算)
-  maxTouches: 24, // どんな見積もりでも 1 回の待機でこれ以上は送らない
+  maxTouches: 24, // 見込みによる保温では、どんな見積もりでも 1 回の待機でこれ以上は送らない
   lossLimit: 5, // 直近 7 日で「使った額 − 取り戻した額」がこれを超えたら止める(クレジット)
+  graceSec: 120, // 時間を決めて延ばす時、戻るのがこれだけ遅れても間に合うようにする
 });
 
 // 「まだ戻っていない」時に、次の 1 区間で戻って来る割合の初期値。自分の記録が溜まると置き換わる。
@@ -50,6 +51,23 @@ export function economics({ prefix, tail = 0, price }, o = DEFAULTS) {
     cost: ((prefix - tail) * price.read + (tail + o.touchWriteTokens) * price.write + o.touchOutputTokens * price.output) / M,
     gain: (Math.max(0, prefix - tail - o.sharedTokens) * (price.write - price.read)) / M,
   };
+}
+
+/**
+ * 時間を決めて延ばす時の見積もり。aheadSec は今から延ばす長さ、leftSec は今のキャッシュの残り(秒)。
+ * 最初の一言は履歴に残すので、直前の応答(tail)を書くのは 1 回目(first)だけ。後の回(next)と戻った時は読むだけで済む。
+ * touches は一番遅く戻った時の回数。予定どおりなら、最後の 1 回は送らずに済むことがある。
+ * 費用を safety 倍に見るので、1.25 なら、5 回に 1 回は時間内に戻れなくても損をしない。
+ * longest は、得になる一番長い時間(分)。指定し直す間に過ぎないよう、5 分刻みに切り下げる。
+ */
+export function planFor({ aheadSec, leftSec, prefix, tail, price, ttl }, o = DEFAULTS) {
+  const step = stepOf(ttl, o);
+  const first = economics({ prefix, tail, price }, o).cost;
+  const { cost: next, gain } = economics({ prefix, price }, o);
+  const touches = Math.max(0, Math.ceil((aheadSec + o.graceSec - leftSec) / step));
+  const most = Math.max(0, 1 + Math.floor((gain / o.safety - first) / next));
+  const longest = most > 0 ? 5 * Math.floor((leftSec + most * step - o.graceSec) / 300) : 0;
+  return { touches, first, next, cost: touches && first + (touches - 1) * next, gain, pays: touches <= most, longest };
 }
 
 /**

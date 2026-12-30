@@ -19,10 +19,28 @@ const LIVE = [
   [/unknown for this model/, () => ["今回は保温しません", "このモデルは対象外のため"]],
   [/not warming: \S+ mode/, () => ["今回は保温しません", "対話モードではないため"]],
   [/^error|no usage/, () => ["今回は保温しません", "エラーが起きたため"]],
+  [/model_change/, () => ["今回は保温しません", "モデルを変えたため"]],
+  [/compaction/, () => ["今回は保温しません", "会話を圧縮したため"]],
+  [/message pending/, () => ["今回は保温しません", "次の依頼が待っているため"]],
 ];
+
+/** 時間を決めた延長の様子を { title, reason } にする。画面、会話の中の知らせ、extend.mjs で同じ言葉を使う。 */
+export function describeTimed(t) {
+  const until = hhmm(t.until);
+  if (t.state === "pending") return { title: `${until} まで延長します`, reason: "今の依頼が終わったら始めます" };
+  if (t.state === "running") return { title: `${until} まで延長しています`, reason: `約 ${(t.plan.gain - t.plan.cost).toFixed(1)} クレジットの節約の見込み` };
+  if (/done/.test(t.reason)) return { title: "延長を終えました", reason: `${until} を過ぎたため` };
+  if (/cancelled/.test(t.reason)) return { title: "延長を取りやめました", reason: "" };
+  if (/not-needed/.test(t.reason)) return { title: "延長は要りません", reason: `${until} まで、そのまま残るため` };
+  const title = "延長していません";
+  if (/no-turn/.test(t.reason)) return { title, reason: "残っているキャッシュが無いため" };
+  if (/would-not-pay/.test(t.reason) && t.plan?.longest) return { title, reason: `得になるのは ${t.plan.longest} 分までのため` };
+  return { title, reason: LIVE.find(([re]) => re.test(t.reason))?.[1](t)[1] ?? "エラーが起きたため" };
+}
 
 /** 画面の一番上に出す { title, reason }。reason は無ければ空。 */
 export function describe({ mode, assessment: a, live }) {
+  if (live.timed) return describeTimed(live.timed);
   if (mode === "off") return { title: "保温はオフです", reason: "" };
   if (mode === "auto" && !a.evidence) {
     const reason = a.error && !/not found/.test(a.error)
@@ -51,8 +69,11 @@ const FILES = {
   "app.js": ["app.js", "text/javascript"],
 };
 
-/** state() は画面の状態を返す。setMode(mode) は設定を変える。URL の乱数を知らない要求は受けない。 */
-export async function startPanel({ state, setMode, token = randomBytes(18).toString("base64url") }) {
+/**
+ * state() は画面の状態を返す。setMode(mode) は設定を変え、extend(minutes) は決めた時間だけ延ばす(0 で取りやめ)。
+ * URL の乱数を知らない要求は受けない。
+ */
+export async function startPanel({ state, setMode, extend, token = randomBytes(18).toString("base64url") }) {
   const prefix = `/${token}/`;
   let origin = "";
   const server = createServer(async (req, res) => {
@@ -61,18 +82,18 @@ export async function startPanel({ state, setMode, token = randomBytes(18).toStr
       if (`http://${req.headers.host}` !== origin || !req.url.startsWith(prefix)) return send(404);
       const path = req.url.slice(prefix.length);
       if (path === "state" && req.method === "GET") return send(200, JSON.stringify(state()), "application/json");
-      if (path === "mode" && req.method === "POST") {
+      if ((path === "mode" || path === "extend") && req.method === "POST") {
         // ほかのページからの送信は断る
         if (req.headers.origin !== origin || req.headers["content-type"] !== "application/json") return send(403);
         let body = "";
         for await (const chunk of req) if ((body += chunk).length > 200) return send(413);
-        let mode;
+        let value;
         try {
-          mode = JSON.parse(body).mode;
+          value = JSON.parse(body)[path === "mode" ? "mode" : "minutes"];
         } catch {}
-        if (!MODES.includes(mode)) return send(400);
-        if (state().locked) return send(409);
-        setMode(mode);
+        if (path === "mode" ? !MODES.includes(value) : ![0, 30, 60].includes(value)) return send(400);
+        if (state()[path === "mode" ? "locked" : "extendLocked"]) return send(409);
+        (path === "mode" ? setMode : extend)(value);
         return send(200, JSON.stringify(state()), "application/json");
       }
       if (req.method !== "GET" || !Object.hasOwn(FILES, path)) return send(404);

@@ -25,6 +25,12 @@ main { max-width: 480px; padding: 24px var(--pad); }
 .status .note { font-size: 0.875rem; margin-top: 2px; }
 .note:empty { display: none; }
 
+.extend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 20px; }
+.extend span { margin-right: auto; }
+button { min-width: 88px; min-height: 44px; padding: 0 16px; border: 1px solid var(--ink-2); border-radius: 4px; background: none; color: inherit; font: inherit; cursor: pointer; touch-action: manipulation; transition: background-color 150ms ease-out; }
+button:hover { background: var(--paper-2); }
+button:disabled { border-color: var(--rule); background: none; color: var(--ink-2); cursor: default; }
+
 fieldset { margin: 24px 0 0; padding: 0; border: 0; border-top: 1px solid var(--rule); min-width: 0; }
 label { display: flex; align-items: center; gap: 12px; min-height: 56px; margin: 0 calc(var(--pad) * -1); padding: 8px var(--pad); cursor: pointer; touch-action: manipulation; position: relative; transition: background-color 150ms ease-out; }
 label::after { content: ""; position: absolute; inset: auto var(--pad) 0; border-bottom: 1px solid var(--rule); }

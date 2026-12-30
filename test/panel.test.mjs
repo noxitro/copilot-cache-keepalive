@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { describe, startPanel } from "../extensions/cache-keepalive/panel.mjs";
+import { describe, describeTimed, startPanel } from "../extensions/cache-keepalive/panel.mjs";
 
 const good = { evidence: true, eligible: 40, minEvidence: 20, net: 5, risk: 0.02 };
 const at = (status, x = {}) => describe({ mode: "auto", assessment: good, live: { status, ...x } });
@@ -19,18 +19,33 @@ test("controller の記録を、英語のまま画面に出さない", () => {
     "waiting for a turn", "turn in progress", "user message pending", "too late: cache already expired", "warm-up returned no usage",
     "stopped: warm-ups did not hit the cache", "stopped: the warm-up did not hit the cache", "error: boom",
     "not warming: would-not-pay", "not warming: few-turns", "not warming: loss-limit", "not warming: max-touches", "not warming: no-ttl",
-    "not warming: plan mode", "not warming: model_change", "not warming: cache lifetime or price unknown for this model",
-  ]) assert.doesNotMatch(Object.values(at(s)).join(""), /[a-z]/i, s);
+    "not warming: plan mode", "not warming: model_change", "not warming: compaction_complete", "not warming: cache lifetime or price unknown for this model",
+    "timed: would-not-pay", "timed: not-needed", "timed: no-turn", "timed: done", "timed: cancelled",
+  ]) {
+    assert.doesNotMatch(Object.values(at(s)).join(""), /[a-z]/i, s);
+    assert.doesNotMatch(Object.values(describeTimed({ state: "ended", reason: s, until: 0 })).join(""), /[a-z]|undefined/i, s);
+  }
   assert.equal(at("not warming: plan mode").title, "今回は保温しません");
   assert.match(at("next check at x", { next: Date.now() }).reason, /次の判定は \d+:\d\d/);
+});
+
+test("時間を決めた延長が動いていれば、設定によらず、いつまでかと見込みを出す", () => {
+  const until = Date.now();
+  const show = (timed, mode = "off") => describe({ mode, assessment: good, live: { status: "off", timed: { until, ...timed } } });
+  assert.match(show({ state: "pending" }).title, /^\d+:\d\d まで延長します$/);
+  assert.match(show({ state: "running", plan: { cost: 12.7, gain: 19.8 } }).reason, /約 7\.1 クレジットの節約の見込み/);
+  assert.match(show({ state: "ended", reason: "timed: would-not-pay", plan: { longest: 40 } }).reason, /40 分まで/);
+  assert.match(show({ state: "ended", reason: "timed: would-not-pay", plan: { longest: 0 } }).reason, /節約にならない/);
+  assert.match(show({ state: "ended", reason: "too late: cache already expired" }).reason, /期限が切れた/);
 });
 
 test("設定画面: 正しい要求だけが設定を変える", async () => {
   let mode = "auto";
   let locked = false;
-  const p = await startPanel({ state: () => ({ mode, locked }), setMode: (m) => (mode = m) });
+  let minutes = null;
+  const p = await startPanel({ state: () => ({ mode, locked, extendLocked: locked }), setMode: (m) => (mode = m), extend: (m) => (minutes = m) });
   const origin = new URL(p.url).origin;
-  const post = (body, headers = {}, url = p.url) => fetch(url + "mode", { method: "POST", headers: { origin, "content-type": "application/json", ...headers }, body }).then((r) => r.status);
+  const post = (body, headers = {}, url = p.url, path = "mode") => fetch(url + path, { method: "POST", headers: { origin, "content-type": "application/json", ...headers }, body }).then((r) => r.status);
   try {
     assert.equal((await fetch(p.url)).status, 200);
     assert.equal((await fetch(origin + "/")).status, 404);
@@ -44,9 +59,19 @@ test("設定画面: 正しい要求だけが設定を変える", async () => {
     assert.equal(mode, "auto");
     assert.equal(await post('{"mode":"off"}'), 200);
     assert.equal(mode, "off");
+    const extend = (body, headers) => post(body, headers, p.url, "extend");
+    assert.equal(await extend('{"minutes":60}', { origin: "https://example.com" }), 403);
+    for (const body of ['{"minutes":45}', '{"minutes":"60"}', '{"mode":"on"}', "null"]) assert.equal(await extend(body), 400, body);
+    assert.equal(minutes, null);
+    assert.equal(await extend('{"minutes":60}'), 200);
+    assert.equal(minutes, 60);
+    assert.equal(await extend('{"minutes":0}'), 200);
+    assert.equal(minutes, 0);
     locked = true;
     assert.equal(await post('{"mode":"on"}'), 409);
+    assert.equal(await extend('{"minutes":30}'), 409);
     assert.equal(mode, "off");
+    assert.equal(minutes, 0);
   } finally {
     p.close();
   }

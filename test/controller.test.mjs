@@ -5,38 +5,44 @@ import { TOUCH_PROMPT, createController, ttlOf } from "../extensions/cache-keepa
 const T0 = 1.79e12;
 const tokenDetails = [["input", 200], ["cache_read", 10], ["cache_write", 250], ["output", 1000]].map(([tokenType, c]) => ({ tokenType, batchSize: 1e6, costPerBatch: c * 1e9 }));
 
-function rig({ enabled = () => true, returns = Array(100).fill(400), touch = {}, typed = false, queue = false } = {}) {
+function rig({ enabled = () => true, returns = Array(100).fill(400), touch = {}, typed = false, queue = false, source, usage: base = {}, slow = 0, checking = () => {} } = {}) {
   let now = T0;
   let timer = null;
   let id = 0;
   const entries = [];
   const truncated = [];
   const sent = [];
+  const timed = []; // onTimed に渡されたもの
+  const pause = () => slow && new Promise((r) => setTimeout(r, slow)); // CLI の返事にかかる時間(ミリ秒)
   let c;
   const emit = (type, data, x = {}) => c.onEvent({ type, data, id: `e${++id}`, timestamp: new Date(now).toISOString(), ...x });
   const usage = (x = {}) =>
     emit("assistant.usage", {
       model: "claude-sonnet-5.5", interactionType: "conversation-agent", inputTokens: 100_000, outputTokens: 200, cacheReadTokens: 99_000, cacheWriteTokens: 1000,
-      duration: 0, cacheExpiresAt: new Date(now + 300_000).toISOString(), copilotUsage: { totalNanoAiu: 1.2e9, tokenDetails }, ...x,
+      duration: 0, cacheExpiresAt: new Date(now + 300_000).toISOString(), copilotUsage: { totalNanoAiu: 1.2e9, tokenDetails }, ...base, ...x,
     });
   const session = {
     sessionId: "s",
     async sendAndWait(m) {
-      sent.push(m);
       emit("user.message", { content: m.prompt });
+      sent.push({ ...m, id: `e${id}` });
+      await pause();
       usage(touch);
-      if (typed) emit("user.message", { content: "続けて" });
+      if (typed) {
+        emit("user.message", { content: "続けて", source });
+        usage();
+      }
       emit("session.idle", { mode: "interactive" });
     },
     rpc: {
-      queue: { pendingItems: async () => ({ items: queue ? [{}] : [], steeringMessages: [] }) },
+      queue: { pendingItems: async () => (await pause(), { items: queue ? [{}] : [], steeringMessages: [] }) },
       history: { truncate: async (x) => truncated.push(x.eventId) },
-      usage: { getMetrics: async () => ({ modelMetrics: {} }) },
+      usage: { getMetrics: async () => (checking(), { modelMetrics: {} }) },
     },
   };
   const gaps = new Map([[300, returns]]);
   const ledger = { add: (x) => entries.push(x), summary: () => ({ net: 0 }) };
-  c = createController({ session, ledger, enabled, gaps: (t) => gaps.get(t) ?? [], clock: { now: () => now, setTimeout: (f, ms) => (timer = { f, at: now + ms }), clearTimeout: (h) => h === timer && (timer = null) } });
+  c = createController({ session, ledger, enabled, gaps: (t) => gaps.get(t) ?? [], onTimed: (t, result) => timed.push(result ? { result } : { ...t }), clock: { now: () => now, setTimeout: (f, ms) => (timer = { f, at: now + ms }), clearTimeout: (h) => h === timer && (timer = null) } });
   const turn = () => {
     emit("user.message", { content: "依頼" });
     usage();
@@ -53,7 +59,7 @@ function rig({ enabled = () => true, returns = Array(100).fill(400), touch = {},
     }
     now = end;
   };
-  return { c, emit, usage, turn, advance, entries, truncated, sent, get timer() { return timer; } };
+  return { c, emit, usage, turn, advance, entries, truncated, sent, timed, get now() { return now; }, get timer() { return timer; } };
 }
 
 test("寿命は既知の値に近い時だけ認める", () => {
@@ -136,6 +142,52 @@ test("キャッシュに当たらなければ、その待機ではもう送ら�
   await r.advance(3000);
   assert.equal(r.sent.length, 1);
   assert.equal(r.entries[0].hit, false);
+
+  const touch = {};
+  const some = rig({ touch }); // 続けて 2 回外れたら、その会話ではもう送らない
+  some.turn();
+  some.turn();
+  for (const read of [17_000, 99_000, 17_000, 17_000, 99_000]) {
+    touch.cacheReadTokens = read;
+    await some.advance(280);
+    some.turn();
+  }
+  assert.equal(some.sent.length, 4);
+});
+
+const off = { enabled: () => false }; // 設定がオフでも動く
+const last = (r) => r.timed.at(-1);
+
+test("時間を決めた延長: 1 回外れても続け、続けて 2 回外れたら止める", async () => {
+  const touch = { cacheReadTokens: 17_000 };
+  const r = rig({ ...off, touch });
+  r.turn();
+  r.c.extend(30);
+  await r.advance(280);
+  delete touch.cacheReadTokens;
+  await r.advance(3600);
+  assert.deepEqual(r.entries.map((x) => x.hit), [false, true, true, true, true, true]);
+  assert.deepEqual(r.truncated, r.sent.slice(1).map((x) => x.id)); // 書き直した回を残す。消すと、次に読めない
+
+  const gone = {};
+  const later = rig({ ...off, touch: gone }); // 途中の回が外れたら、その回も残す
+  later.turn();
+  later.c.extend(30);
+  await later.advance(280);
+  gone.cacheReadTokens = 17_000;
+  await later.advance(270);
+  delete gone.cacheReadTokens;
+  await later.advance(3600);
+  assert.deepEqual(later.entries.map((x) => x.hit), [true, false, true, true, true, true]);
+  assert.deepEqual(later.truncated, later.sent.slice(2).map((x) => x.id));
+
+  const miss = rig({ ...off, touch: { cacheReadTokens: 17_000 } });
+  miss.turn();
+  miss.c.extend(30);
+  await miss.advance(560); // 2 回目が外れたら、すぐに終える
+  assert.match(last(miss).reason, /did not hit/);
+  await miss.advance(3600);
+  assert.equal(miss.sent.length, 2);
 });
 
 test("保温の最中に利用者が打ったら、履歴を消さない", async () => {
@@ -163,4 +215,279 @@ test("戻らない使い方なら送らない", async () => {
   await r.advance(600);
   assert.equal(r.sent.length, 0);
   assert.match(r.c.status().status, /would-not-pay/);
+});
+
+test("保温の最中に打った依頼の後も、次の待機を保温する", async () => {
+  const r = rig({ typed: true });
+  r.turn();
+  r.turn();
+  await r.advance(280);
+  assert.equal(r.sent.length, 1);
+  await r.advance(270);
+  assert.equal(r.sent.length, 2);
+});
+
+test("裏の作業の知らせで会話が動き出したら、その間は送らない", async () => {
+  const r = rig();
+  r.turn();
+  r.turn();
+  await r.advance(200);
+  r.emit("assistant.turn_start", {});
+  await r.advance(100);
+  assert.equal(r.sent.length, 0);
+  r.usage();
+  r.emit("session.idle", { mode: "interactive" });
+  await r.advance(280);
+  assert.equal(r.sent.length, 1);
+});
+
+// ---- 時間を決めた延長
+
+test("時間を決めた延長: 決めた時刻まで送り、過ぎたら終える", async () => {
+  const r = rig(off);
+  r.turn(); // 1 回目の依頼の後でも使える
+  r.c.extend(30);
+  assert.equal(last(r).state, "running");
+  assert.equal(last(r).plan.touches, 6);
+  await r.advance(29 * 60);
+  assert.equal(r.sent.length, 6);
+  assert.ok(r.entries.every((x) => x.timed && x.hit));
+  await r.advance(3600);
+  assert.equal(r.sent.length, 6);
+  assert.equal(last(r).reason, "timed: done");
+});
+
+test("時間を決めた延長: 最初の一言だけを履歴に残し、直前の応答を書くのを 1 回で済ませる", async () => {
+  const r = rig({ ...off, usage: { outputTokens: 4000 }, touch: { inputTokens: 104_061, outputTokens: 5 } });
+  const ids = () => r.sent.map((x) => x.id);
+  r.turn();
+  r.c.extend(60);
+  assert.equal(last(r).state, "running"); // 毎回書き直すなら、得にならない長さ
+  await r.advance(280);
+  assert.deepEqual(r.truncated, []);
+  assert.deepEqual([r.c.status().last.prefix, r.c.status().last.tail], [104_066, 5]);
+  await r.advance(540);
+  assert.deepEqual(r.truncated, ids().slice(1));
+  r.emit("user.message", { content: "x", source: "agent-1" }); // 新しい応答が付いたら、もう 1 回だけ残す
+  r.usage();
+  r.emit("session.idle", { mode: "interactive" });
+  await r.advance(560);
+  assert.equal(r.sent.length, 5);
+  assert.deepEqual(r.truncated, [1, 2, 4].map((i) => ids()[i]));
+});
+
+test("時間を決めた延長: 遅れても 2 分までは間に合い、戻ったら収支を知らせて終える", async () => {
+  const r = rig(off);
+  r.turn();
+  r.c.extend(32);
+  await r.advance(33.9 * 60);
+  assert.ok(r.c.status().last.expires > r.now);
+  r.turn();
+  assert.equal(last(r).result.touches, 7);
+  assert.ok(last(r).result.saved > 0);
+  assert.equal(r.entries.at(-1).timed, true);
+  assert.equal(r.c.status().timed, null);
+  await r.advance(3600); // 戻った後の待機には、続けない
+  assert.equal(r.sent.length, 7);
+});
+
+test("時間を決めた延長: 得にならない長さなら始めず、得になる長さを返す", async () => {
+  const r = rig({ ...off, usage: { inputTokens: 100_000, outputTokens: 6000 } });
+  r.turn();
+  r.c.extend(90);
+  assert.deepEqual([last(r).state, last(r).reason], ["ended", "timed: would-not-pay"]);
+  assert.ok(last(r).plan.longest >= 5 && last(r).plan.longest < 90);
+  await r.advance(3600);
+  assert.equal(r.sent.length, 0);
+
+  const again = rig({ ...off, usage: { inputTokens: 100_000, outputTokens: 6000 } });
+  again.turn();
+  again.c.extend(last(r).plan.longest); // 返した長さなら始まる
+  assert.equal(last(again).state, "running");
+
+  const small = rig({ ...off, usage: { inputTokens: 15_000 } });
+  small.turn();
+  small.c.extend(30);
+  assert.deepEqual([last(small).reason, last(small).plan.longest], ["timed: would-not-pay", 0]);
+});
+
+test("時間を決めた延長: 得にならない時も、設定がオンなら普段の保温は続ける", async () => {
+  const r = rig({ usage: { outputTokens: 6000 } });
+  r.turn();
+  r.turn();
+  r.c.extend(600);
+  assert.equal(last(r).reason, "timed: would-not-pay");
+  await r.advance(280);
+  assert.equal(r.sent.length, 1);
+  assert.equal(r.entries[0].timed, undefined);
+});
+
+test("時間を決めた延長: 寿命の内なら送らない。キャッシュが無い時は始めない", async () => {
+  const r = rig(off);
+  r.c.extend(30);
+  assert.equal(last(r).reason, "timed: no-turn");
+  r.turn();
+  r.c.extend(3);
+  assert.equal(last(r).reason, "timed: not-needed");
+  await r.advance(299);
+  assert.equal(r.c.extendable(), false);
+  r.c.extend(30);
+  assert.match(last(r).reason, /expired/);
+  await r.advance(3600);
+  assert.equal(r.sent.length, 0);
+
+  const unknown = rig({ ...off, usage: { cacheExpiresAt: undefined } });
+  unknown.turn();
+  unknown.c.extend(30);
+  assert.match(last(unknown).reason, /unknown for this model/);
+});
+
+test("時間を決めた延長: 依頼の実行中に押したら、終わってから始める。積んであった依頼では終わらない", async () => {
+  const r = rig(off);
+  r.emit("user.message", { content: "依頼" });
+  r.c.extend(30);
+  assert.equal(last(r).state, "pending");
+  assert.equal(r.c.extendable(), true);
+  await r.advance(600);
+  r.usage();
+  r.emit("user.message", { content: "積んでおいた依頼" });
+  r.usage();
+  r.emit("session.idle", { mode: "interactive" });
+  assert.equal(last(r).state, "running");
+  assert.equal(last(r).plan.touches, 4); // 押した時から 30 分。残りは 20 分
+  await r.advance(3600);
+  assert.equal(r.sent.length, 4);
+
+  const over = rig(off); // 決めた時刻より後に終わったら、始めない
+  over.emit("user.message", { content: "依頼" });
+  over.c.extend(10);
+  await over.advance(700);
+  over.usage();
+  over.emit("session.idle", { mode: "interactive" });
+  assert.equal(last(over).reason, "timed: done");
+  await over.advance(3600);
+  assert.equal(over.sent.length, 0);
+});
+
+test("時間を決めた延長: 押してから最後の依頼を送っても続ける。1 回でも延ばした後の依頼では終える", async () => {
+  const r = rig(off);
+  r.turn();
+  r.c.extend(30);
+  await r.advance(200);
+  r.turn();
+  assert.equal(r.c.status().timed.state, "running");
+  assert.equal(r.timed.length, 1); // 続きに戻るだけなら、知らせない
+  await r.advance(3600);
+  assert.equal(r.sent.length, 6);
+
+  const wake = rig(off); // 延ばした後に裏の作業の知らせで動き、その直後に人が戻った
+  wake.turn();
+  wake.c.extend(60);
+  await wake.advance(280);
+  wake.emit("user.message", { content: "x", source: "agent-1" });
+  wake.usage();
+  wake.emit("session.idle", { mode: "interactive" });
+  wake.turn();
+  assert.equal(wake.c.status().timed, null);
+
+  const typed = rig({ ...off, typed: true }); // 1 回目を送っている間に戻った
+  typed.turn();
+  typed.c.extend(30);
+  await typed.advance(3600);
+  assert.equal(typed.sent.length, 1);
+});
+
+test("時間を決めた延長: 普段の保温の判定中に始めても、一言は 1 回だけ送る", async () => {
+  let press = () => {};
+  const r = rig({ slow: 20, checking: () => press() });
+  r.turn();
+  r.turn();
+  press = () => {
+    press = () => {};
+    r.c.extend(30);
+  };
+  await r.advance(275);
+  await new Promise((done) => setTimeout(done, 150));
+  assert.equal(r.sent.length, 1);
+  assert.deepEqual(r.entries.map((x) => x.timed), [true]);
+});
+
+test("時間を決めた延長と普段の保温が 1 つの待機に混ざったら、普段の保温の節約も残す", async () => {
+  const r = rig();
+  r.turn();
+  r.turn();
+  await r.advance(280);
+  r.c.extend(10);
+  await r.advance(600);
+  r.turn();
+  const back = r.entries.at(-1);
+  const own = r.entries.filter((x) => x.ev === "touch" && x.timed);
+  assert.ok(own.length > 0 && own.length < back.touches);
+  assert.ok(Math.abs(back.rest - (back.saved - own.reduce((sum, x) => sum + x.cost, 0))) < 1e-9);
+
+  const only = rig(off);
+  only.turn();
+  only.c.extend(10);
+  await only.advance(500);
+  only.turn();
+  assert.ok(only.entries.at(-1).saved > 0);
+  assert.equal(only.entries.at(-1).rest, undefined);
+});
+
+test("時間を決めた延長: 裏の作業の知らせや予約した依頼で動いた後も、決めた時刻まで続ける", async () => {
+  const from = (source) => (r) => r.emit("user.message", { content: "x", source });
+  for (const wake of [(r) => r.emit("assistant.turn_start", {}), from("agent-1"), from("schedule-1"), from("automation-x")]) {
+    const r = rig(off);
+    r.turn();
+    r.c.extend(30);
+    await r.advance(600);
+    assert.equal(r.sent.length, 2);
+    wake(r);
+    r.usage();
+    r.emit("session.idle", { mode: "interactive" });
+    assert.equal(r.c.status().timed.state, "running");
+    await r.advance(3600);
+    assert.equal(r.sent.length, 2 + 4);
+  }
+});
+
+test("時間を決めた延長: 取りやめ、押し直し、モデルの変更、スリープ", async () => {
+  const cancel = rig(off);
+  cancel.turn();
+  cancel.c.extend(60);
+  await cancel.advance(280);
+  cancel.c.extend(0);
+  assert.equal(last(cancel).reason, "timed: cancelled");
+  assert.deepEqual([cancel.c.status().timed, cancel.timer], [null, null]);
+  await cancel.advance(3600);
+  assert.equal(cancel.sent.length, 1);
+
+  const again = rig(off);
+  again.turn();
+  again.c.extend(60);
+  again.c.extend(10);
+  await again.advance(3600);
+  assert.equal(again.sent.length, 2);
+
+  const model = rig(off);
+  model.turn();
+  model.c.extend(30);
+  model.emit("session.model_change", {});
+  await model.advance(3600);
+  assert.equal(model.sent.length, 0);
+  assert.match(last(model).reason, /model_change/);
+
+  const slept = rig(off);
+  slept.turn();
+  slept.c.extend(60);
+  await slept.advance(271, 1_800_000);
+  assert.equal(slept.sent.length, 0);
+  assert.match(last(slept).reason, /expired/);
+
+  const plan = rig(off);
+  plan.emit("user.message", { content: "依頼" });
+  plan.c.extend(30);
+  plan.usage();
+  plan.emit("session.idle", { mode: "plan" });
+  assert.match(last(plan).reason, /plan mode/);
 });
