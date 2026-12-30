@@ -76,10 +76,17 @@ test("合図: 書いた時だけ動く。属性や権限が変わっただけで
   assert.deepEqual(got, [60]);
 });
 
-test("extend.bat は、引数をそのまま渡す", { skip: process.platform !== "win32" }, async (t) => {
+test("extend.bat は、引数をそのまま渡す。引数が無ければ 60 分を頼み、窓を閉じる前に待つ", { skip: process.platform !== "win32" }, async (t) => {
   const home = temp(t);
   const bat = fileURLToPath(new URL("../extensions/cache-keepalive/extend.bat", import.meta.url));
-  const code = await new Promise((r) => execFile("cmd.exe", ["/d", "/c", bat, "30分", "--session", "s1,s2"], { env: { ...process.env, COPILOT_HOME: home } }, (e) => r(e?.code ?? 0)));
-  assert.equal(code, 1); // 開いている会話が無い
-  assert.deepEqual(JSON.parse(readFileSync(openLedger(join(home, "cache-keepalive")).requests, "utf8")), { minutes: 30, session: ["s1", "s2"] });
+  const run = (...args) =>
+    new Promise((r) => {
+      const child = execFile("cmd.exe", ["/d", "/c", bat, ...args], { env: { ...process.env, COPILOT_HOME: home } }, (e, out) => {
+        assert.equal(e?.code, 1); // 開いている会話が無い
+        r([JSON.parse(readFileSync(openLedger(join(home, "cache-keepalive")).requests, "utf8")), /\. \. \.\s*$/.test(out)]); // 「続行するには…. . .」で待ったか
+      });
+      child.stdin.end();
+    });
+  assert.deepEqual(await run("30分", "--session", "s1,s2"), [{ minutes: 30, session: ["s1", "s2"] }, false]);
+  assert.deepEqual(await run(), [{ minutes: 60 }, true]);
 });

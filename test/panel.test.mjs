@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import { describe, describeTimed, startPanel } from "../extensions/cache-keepalive/panel.mjs";
 
 const good = { evidence: true, eligible: 40, minEvidence: 20, net: 5, risk: 0.02 };
@@ -26,6 +28,7 @@ test("controller の記録を、英語のまま画面に出さない", () => {
     assert.doesNotMatch(Object.values(describeTimed({ state: "ended", reason: s, until: 0 })).join(""), /[a-z]|undefined/i, s);
   }
   assert.equal(at("not warming: plan mode").title, "今回は保温しません");
+  assert.equal(at("stopped: work went on after the warm-up").title, "保温を止めています");
   assert.match(at("next check at x", { next: Date.now() }).reason, /次の判定は \d+:\d\d/);
   assert.equal(at("next check at x", { next: null }).reason, "いま保温しています"); // 送っている間は、次の時刻が無い
 });
@@ -38,6 +41,23 @@ test("時間を決めた延長が動いていれば、設定によらず、い�
   assert.match(show({ state: "ended", reason: "timed: would-not-pay", plan: { longest: 40 } }).reason, /40 分まで/);
   assert.match(show({ state: "ended", reason: "timed: would-not-pay", plan: { longest: 0 } }).reason, /節約にならない/);
   assert.match(show({ state: "ended", reason: "too late: cache already expired" }).reason, /期限が切れた/);
+});
+
+test("設定画面: ダブルクリックの 2 回目は受けず、普通のクリックとキーボードの操作は受ける", () => {
+  let click;
+  const sent = [];
+  const element = { toggleAttribute() {}, querySelectorAll: () => [], contains: () => false, addEventListener: (type, f) => type === "click" && (click = f) };
+  runInNewContext(readFileSync(new URL("../extensions/cache-keepalive/ui/app.js", import.meta.url), "utf8"), {
+    Intl,
+    setInterval() {},
+    document: { getElementById: () => element, querySelector: () => element, addEventListener() {} },
+    fetch: async (path, x) => {
+      if (x) sent.push(x.body);
+      throw new Error();
+    },
+  });
+  for (const [minutes, detail] of [["60", 1], ["0", 2], ["30", 0], [undefined, 1]]) click({ detail, target: { dataset: { minutes } } }); // detail は、続けて押した回数。キーボードなら 0
+  assert.deepEqual(sent, ['{"minutes":60}', '{"minutes":30}']);
 });
 
 test("設定画面: 正しい要求だけが設定を変える", async () => {

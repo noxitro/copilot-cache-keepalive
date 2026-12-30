@@ -34,9 +34,10 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
   let timer = null;
   let busy = false; // 依頼の実行中
   let mode = "interactive"; // autopilot は自分で続きを始める。plan などは保温の一言が筋書きに触れうる。どちらも対象にしない
-  let wait = null; // 今の待機 { since, k, spent, touched, until, timed, timedSpent, kept }
+  let nudge = null; // 利用者の Stop フックが返した「続けよ」の文。直後に、人の依頼と同じ形(source なし)で届く
+  let wait = null; // 今の待機 { since, k, spent, touched, timed, timedSpent, kept }
   let timed = null; // 時間を決めた延長 { minutes, until, state: pending|running|ended, reason, plan, used }。終わった後も、人の次の依頼までは残す
-  let touching = null; // 送信中の保温 { messageEventId, usage, foreign, cut, end }
+  let touching = null; // 送信中の保温 { wait, asked, messageEventId, nudged, nudgeId, usage, foreign, cut, over, end }
   let misses = 0; // 続けて外れた回数
   let status = "waiting for a turn";
   let pendingReturn = null;
@@ -125,8 +126,8 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
   function refresh() {
     if (running()) return;
     if (!enabled()) return stop("off");
-    if (status === "off") status = "waiting for a turn";
-    if (wait && last && !timer && !touching && last.expires > now()) arm();
+    if (status === "off") status = otherMode() ?? "waiting for a turn";
+    if (wait && last && !timer && !touching && !otherMode() && last.expires > now()) arm();
   }
 
   async function knownExpiry() {
@@ -138,21 +139,22 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
     }
   }
 
-  async function queueBusy() {
+  /** 依頼が待っているか。started なら、列から出たばかりで、まだ user.message が届いていない依頼も数える。 */
+  async function queueBusy({ started = true } = {}) {
     try {
       const q = await session.rpc.queue.pendingItems();
-      return (q.items?.length ?? 0) + (q.steeringMessages?.length ?? 0) > 0;
+      return (q.items?.length ?? 0) + (q.steeringMessages?.length ?? 0) > 0 || (started && Boolean(q.withdrawableTurnMessageId));
     } catch {
       return true; // 確かめられない時は、履歴に手を付けない
     }
   }
 
-  // 一言への返事で終わらず、頼まれていない作業が始まった。人の依頼が待っていなければ、中断する
+  // 一言への返事で終わらず、頼まれていない作業が始まった。中断すると待っている依頼も消えるので、無い時だけ中断する
   async function cut() {
     const mine = touching;
     if (mine.cut) return;
     mine.cut = true;
-    if ((await queueBusy()) || mine.foreign || touching !== mine) mine.cut = false;
+    if ((await queueBusy({ started: false })) || mine.foreign || mine.over || touching !== mine) mine.cut = false;
     else await session.abort().catch((e) => log(`could not stop the turn: ${e?.message ?? e}`));
   }
 
@@ -164,27 +166,30 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
     if (otherMode()) return halt(otherMode());
     const w = wait;
     const mark = asked ? { timed: true } : {}; // 自分で頼んだ分。見込みによる保温の損失の上限には数えない
-    if (mark.timed) timed.used = true;
+    if (asked) timed.used = true;
     Object.assign(w, mark);
     const before = last;
-    touching = { messageEventId: null, usage: null, foreign: false, cut: false };
-    const mine = touching;
-    const ended = new Promise((r) => (mine.end = r)); // 中断した時に終わる。autopilot だと、sendAndWait は時間切れまで待ち続ける
+    const mine = (touching = { wait: w, asked, messageEventId: null, nudged: false, nudgeId: null, usage: null, foreign: false, cut: false });
+    const ended = new Promise((r) => (mine.end = () => r((mine.over = true)))); // 待機に戻ったら終わる。autopilot だと、sendAndWait は時間切れまで待ち続ける
     try {
-      // 回数の上限(maxToolTurns)は付けない。待つ間に人が割り込むと、その依頼も同じ枠に入り、答えないまま終わる
-      await Promise.race([session.sendAndWait({ prompt: TOUCH_PROMPT, source: "system" }, 60_000), ended]);
+      // 回数の上限(maxToolTurns)は付けない。待つ間に人が割り込むと、その依頼も同じ枠に入り、答えないまま終わる。
+      // 返事の後に利用者の Stop フックが動くこともあるので、長めに待つ
+      await Promise.race([session.sendAndWait({ prompt: TOUCH_PROMPT, source: "system" }, 300_000), ended]);
     } catch (e) {
       if (!mine.usage) log(`warm-up failed: ${e?.message ?? e}`); // 返事の後に続いた人の依頼が長い時も、時間切れになる
     }
     const u = mine.usage;
     const hit = u?.model === before.model && u.read >= 0.8 * (before.prefix - before.tail);
+    // 道具か autopilot で中断した。返事の途中で切れている。Stop フックの続きを中断した時は、返事は済んでいる
+    const broken = mine.cut && !mine.nudged;
     // 時間を決めた延長の 1 回目は残す。直前の応答もキャッシュに入り、後の回でも戻った時でも、書き直さずに済む。
     // 外れた回も残す。全部を書き直した分は、その一言までそろっていないと次に読めない
-    const keep = Boolean(u) && w.timed && (!hit || !w.kept) && !mine.cut;
+    const keep = Boolean(u) && w.timed && (!hit || !w.kept) && !broken;
     // ほかは、利用者が続きを打っていなければ、保温のやり取りを履歴から消す。打っていれば残す(数十トークン)
-    if (!keep && mine.messageEventId && !mine.foreign && !(await queueBusy()) && !mine.foreign) {
+    const from = keep ? mine.nudgeId : mine.messageEventId;
+    if (from && !mine.foreign && !(await queueBusy()) && !mine.foreign) {
       try {
-        await session.rpc.history.truncate({ eventId: mine.messageEventId });
+        await session.rpc.history.truncate({ eventId: from });
       } catch (e) {
         log(`could not remove the warm-up from history: ${e?.message ?? e}`);
       }
@@ -193,19 +198,15 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
     const here = wait === w; // 送っている間に依頼が来たら、この待機はもう終わっている
     if (!u) return here && halt("warm-up returned no usage");
     ledger.add({ ev: "touch", t: u.at / 1000, session: session.sessionId, model: u.model, k: w.k, read: u.read, write: u.write, cost: u.cost, hit, ...mark });
-    w.spent += u.cost;
-    if (mark.timed) w.timedSpent += u.cost;
-    w.touched++;
     misses = hit ? 0 : misses + 1;
     if (keep) {
       w.kept = true;
       Object.assign(before, { prefix: u.prefix, tail: u.tail });
     }
-    if (mine.cut) return here && halt(otherMode() ?? WENT_ON);
+    if (hit || keep) before.expires = u.expires || u.at + before.ttl * 1000;
+    if (broken || u.calls > 1) return here && halt(otherMode() ?? WENT_ON);
     // 外れた回は、全部を書き直している。時間を決めた延長なら、続ければ戻った時は読むだけで済むので、1 回は続ける
     if (!hit && !(mark.timed && misses < 2)) return here && halt("stopped: the warm-up did not hit the cache");
-    before.expires = u.expires || u.at + before.ttl * 1000;
-    w.until = before.expires;
     w.k++;
     if (here && last === before) arm();
   }
@@ -219,11 +220,15 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
         touching.messageEventId = e.id;
         return;
       }
-      if (touching && !touching.foreign && d.source === "autopilot") return void cut(); // 送っている間に autopilot へ切り替わった
+      const nudged = nudge !== null && d.content === nudge;
+      if (touching && !touching.foreign && (nudged || d.source === "autopilot")) {
+        if (nudged) touching.nudgeId ??= e.id;
+        return void cut();
+      }
       if (touching) touching.foreign = true;
       userTurns++;
       // 延ばした後に人の依頼が来たら、席に戻っている。まだ 1 回も送っていなければ、席を外す前の依頼とみて続ける
-      if ((!active() || timed.used) && !BACKGROUND.test(d.source ?? "")) timed = null;
+      if ((!active() || timed.used) && !nudged && !BACKGROUND.test(d.source ?? "")) timed = null;
       resume(at);
     } else if (e.type === "assistant.turn_start") {
       if (wait && !touching) resume(at);
@@ -231,10 +236,13 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
       if (touching && !touching.foreign && d.toolRequests?.length) void cut();
     } else if (e.type === "assistant.usage") {
       if (d.interactionType && !/^conversation-(agent|user)$/.test(d.interactionType)) return;
-      let cost = (d.copilotUsage?.totalNanoAiu ?? 0) / 1e9;
+      const cost = (d.copilotUsage?.totalNanoAiu ?? 0) / 1e9;
       if (touching && !touching.foreign) {
-        cost += touching.usage?.cost ?? 0; // 返事が 1 回で終わらなかった時
-        touching.usage = { model: d.model, ...lengthOf(d), read: d.cacheReadTokens ?? 0, write: d.cacheWriteTokens ?? 0, cost, at, expires: Date.parse(d.cacheExpiresAt ?? "") };
+        const { wait: w, asked, usage: u } = touching; // u は、返事が 1 回の呼び出しで終わらなかった時の、前の分
+        touching.usage = { model: d.model, ...lengthOf(d), read: d.cacheReadTokens ?? 0, write: d.cacheWriteTokens ?? 0, cost: cost + (u?.cost ?? 0), calls: 1 + (u?.calls ?? 0), at, expires: Date.parse(d.cacheExpiresAt ?? "") };
+        w.spent += cost;
+        if (asked) w.timedSpent += cost;
+        if (!u) w.touched++;
         return;
       }
       if (pendingReturn) settle(pendingReturn, d, at);
@@ -245,14 +253,22 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
         ? { model: d.model, ...lengthOf(d), price, ttl, expires: Date.parse(d.cacheExpiresAt) }
         : null;
       if (!last) status = "not warming: cache lifetime or price unknown for this model";
+    } else if (e.type === "hook.end") {
+      if (d.hookType !== "agentStop") return;
+      nudge = (d.output?.decision === "block" && d.output.reason) || null; // 文が無ければ、続きは始まらない
+      if (nudge && touching && !touching.foreign) {
+        touching.nudged = true;
+        void cut(); // 続きの依頼が届くのを待つと、モデルの呼び出しが始まってしまうことがある
+      }
     } else if (e.type === "session.mode_changed") {
       mode = d.newMode ?? mode;
     } else if (e.type === "session.idle") {
       mode = d.mode ?? mode;
-      if (touching && !touching.foreign) return void (touching.cut && touching.end());
+      nudge = null;
+      if (touching && !touching.foreign) return void (touching.messageEventId && touching.end());
       busy = false;
       if (!last) return halt();
-      wait = { since: at, k: 1, spent: 0, timedSpent: 0, touched: 0, until: last.expires };
+      wait = { since: at, k: 1, spent: 0, timedSpent: 0, touched: 0 };
       if (otherMode()) return halt(otherMode()); // 対話に戻してから延長を頼めば、この待機で始められる
       if (timed?.state === "pending") begin();
       else if (enabled()) arm();

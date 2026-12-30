@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, unwatchFile, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, unwatchFile, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -12,7 +12,9 @@ const sdk = join(root, "node_modules/@microsoft/copilot-sdk");
 mkdirSync(sdk, { recursive: true });
 writeFileSync(join(sdk, "package.json"), '{ "type": "module", "exports": { "./extension": "./extension.js" } }');
 writeFileSync(join(sdk, "extension.js"), "export const joinSession = (options) => globalThis.joinSession(options);\n");
-cpSync(fileURLToPath(new URL("../extensions/cache-keepalive", import.meta.url)), join(root, "extension"), { recursive: true });
+const source = fileURLToPath(new URL("../extensions/cache-keepalive/", import.meta.url));
+mkdirSync(join(root, "extension"));
+for (const f of readdirSync(source).filter((f) => f.endsWith(".mjs"))) copyFileSync(join(source, f), join(root, "extension", f)); // cpSync は、パスに日本語があると別の所へ写すことがある
 process.env.COPILOT_HOME = join(root, "home");
 delete process.env.COPILOT_CACHE_KEEPALIVE;
 const ledger = openLedger();
