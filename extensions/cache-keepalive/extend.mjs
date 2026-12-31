@@ -41,8 +41,15 @@ async function main([text, flag, ids]) {
   const sent = Date.now() / 1000;
   mkdirSync(dirname(ledger.requests), { recursive: true });
   writeFileSync(ledger.requests, JSON.stringify({ minutes, session }) + "\n", "utf8");
-  await new Promise((r) => setTimeout(r, POLL + 1000));
-  const replies = new Map(ledger.read().filter((x) => x.ev === "timed" && x.t >= sent && (session?.includes(x.session) ?? true)).map((x) => [x.session, x]));
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const read = () => new Map(ledger.read().filter((x) => x.ev === "timed" && x.t >= sent && (session?.includes(x.session) ?? true)).map((x) => [x.session, x]));
+  await pause(POLL + 1000);
+  let replies = read();
+  // PC が混んでいると遅れるので、返事が 1 つも無い間は、もう少し待つ
+  for (let i = 0; i < 5 && !replies.size; i++) {
+    await pause(POLL);
+    replies = read();
+  }
   for (const x of replies.values()) {
     const { title, reason } = describeTimed(x);
     console.log(`${x.model ?? "(依頼の途中)"}: ${title}${reason && `(${reason})`}`);

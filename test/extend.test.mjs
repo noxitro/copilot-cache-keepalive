@@ -38,10 +38,13 @@ test("合図: 書いたコマンドが会話に届き、頼んだ会話の返事
   ledger.setMode("off"); // 置き場所を作る
   writeFileSync(ledger.requests, '{"minutes": 5}');
   const got = [];
+  const reply = () => {
+    for (const s of ["s1", "s2", "s3"]) ledger.add({ ev: "timed", t: Date.now() / 1000, session: s, model: `model-${s}`, state: "ended", reason: "timed: not-needed", until: Date.now() });
+  };
   t.after(
     watchRequests(ledger.requests, (x) => {
       got.push(x);
-      for (const s of ["s1", "s2", "s3"]) ledger.add({ ev: "timed", t: Date.now() / 1000, session: s, model: `model-${s}`, state: "ended", reason: "timed: not-needed", until: Date.now() });
+      setTimeout(reply, got.length === 1 ? 0 : 1600); // 2 回目は、混んだ PC のように遅れて返す
     }),
   );
   const run = (...args) =>

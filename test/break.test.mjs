@@ -29,7 +29,7 @@ test("単価: 長い文脈の段と割引を反映し、書き込みの単価が
 function rig({ ttl, costScale = 1 }) {
   let now = 1.79e12;
   const timers = new Set();
-  const clock = { now: () => now, setTimeout: (f, ms) => { const t = { f, at: now + ms }; timers.add(t); return t; }, clearTimeout: (t) => timers.delete(t) };
+  const clock = { now: () => now, setTimeout: (f, ms) => { const t = { f, at: now + ms }; timers.add(t); return t; }, clearTimeout: (t) => timers.delete(t), pause: async () => {} };
   const tokenDetails = [["input", 200], ["cache_read", price.read], ["cache_write", price.write], ["output", price.output]].map(([tokenType, c]) => ({ tokenType, batchSize: 1e6, costPerBatch: c * 1e9 }));
   let ids = 0;
   const create = async () => {
