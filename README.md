@@ -95,6 +95,39 @@ node "$HOME\.copilot\installed-plugins\copilot-cache-keepalive\cache-keepalive\e
 - Node.js が無い環境では、`~/.copilot/cache-keepalive/extend.json` に `{"minutes": 60}` と書いても同じです。`"session"` に ID か、その配列を足すと、その会話だけに送ります。続けて書く時は 1 秒空けてください。
 - Copilot SDK で会話を開いているツールなら、待機中に `session.rpc.commands.invoke({ name: "cache-keepalive", input: "60" })` と呼んでも始められます。
 
+### ほかの plugin に取り込む
+
+自分の canvas などに延長ボタンを付ける時は、この plugin を入れなくても、延長の部分だけを取り込めます。`extensions/cache-keepalive` フォルダを自分の拡張のフォルダの中へコピーし、`keepalive.mjs` を読み込みます。
+
+```js
+import { joinSession } from "@microsoft/copilot-sdk/extension";
+import { attachKeepalive } from "./cache-keepalive/keepalive.mjs";
+
+const session = await joinSession({ /* 自分の canvas など */ });
+const keepalive = attachKeepalive(session, {
+  onChange: (state) => { /* 画面を描き直す */ },
+});
+
+// ボタンが押された時
+keepalive.extend(60); // 分。0 で取りやめる
+```
+
+`extend()` と `state()` は、今の様子を返します。`onChange` にも同じものが届きます。
+
+| 値 | 中身 |
+| --- | --- |
+| `active` | 延長しているか(依頼が終わるのを待っている間も `true`) |
+| `title`、`reason` | そのまま画面に出せる言葉。得にならずに始めなかった時は、その理由 |
+| `until` | 延長が終わる時刻(ミリ秒)。延長していなければ `null` |
+| `result` | この会話の前回の延長の収支。`net` が浮いた額(クレジット)。ほかに `touches`(送った回数)、`spent`、`saved`。まだ無ければ `null` |
+
+- **拡張のフォルダに `extension.json` があれば、消してください。** あると、画面を開くまで拡張が動かず、直前の応答が分からないので、最初の 1 回は延長を始められません。Copilot CLI のひな形で canvas を作ると、このファイルが付きます。
+- 会話には何も知らせません。残るのは、最初の一言と返事だけです。
+- 収支は `~/.copilot/cache-keepalive/ledger.jsonl` に残ります。`attachKeepalive(session, { dir })` で、置き場所のフォルダを変えられます。
+- この plugin も入れているなら、`/cache-keepalive off` にしてください。おまかせやオンの保温と重なると、両方が送ることがあります。
+
+この plugin の設定画面も同じ入り口を使っています。[`extension.mjs`](extensions/cache-keepalive/extension.mjs) が見本になります。
+
 ## 設定
 
 ### 画面で設定する
@@ -181,6 +214,7 @@ npm test
 | `extensions/cache-keepalive/history.mjs` | 使用記録の読み取り |
 | `extensions/cache-keepalive/controller.mjs` | 送信、履歴からの削除、安全装置 |
 | `extensions/cache-keepalive/ledger.mjs` | 収支の記録 |
+| `extensions/cache-keepalive/keepalive.mjs` | ほかの plugin に取り込むための入り口 |
 | `extensions/cache-keepalive/panel.mjs`、`ui/` | 設定画面と、状態を表す言葉 |
 | `extensions/cache-keepalive/extend.mjs`、`extend.bat` | ほかのツールからの合図 |
 | `bench/` | 席を離れる時間とモデルごとの、損得の見積もりと計測 |

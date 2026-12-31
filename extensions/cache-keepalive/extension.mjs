@@ -4,9 +4,9 @@
 //   /cache-keepalive scan     手元の過去の記録で、保温していたらいくら増減したかを数える(モデルは呼ばない)
 //   /cache-keepalive auto     過去の記録で黒字と言える時だけ保温する(既定)
 //   /cache-keepalive on|off   記録によらず保温する / 一切しない
-import { createController } from "./controller.mjs";
 import { minutesOf, watchRequests } from "./extend.mjs";
 import { loadHistory } from "./history.mjs";
+import { attachKeepalive } from "./keepalive.mjs";
 import { openLedger } from "./ledger.mjs";
 import { describe, describeTimed, startPanel } from "./panel.mjs";
 import { DEFAULTS } from "./policy.mjs";
@@ -51,10 +51,10 @@ const say = (text, level = "info") => void session.log(text, { level, ephemeral:
 const line = ({ title, reason }) => title + (reason && `(${reason})`);
 
 // 時間を決めた延長の様子が変わった時と、戻って来て収支が決まった時に知らせる
-function onTimed(timed, result) {
-  if (!result) ledger.add({ ev: "timed", t: Date.now() / 1000, session: session.sessionId, model: controller.status().last?.model, ...timed });
+function onChange(_, result) {
   if (!spoken) return;
   if (result) return say(`延長の結果: ${result.touches} 回の送信に ${n(result.spent)} クレジット使い、${n(result.saved)} クレジットの書き直しを防ぎました`);
+  const { timed } = controller.status();
   const running = timed.state === "running" ? `。送信は最大 ${timed.plan.touches} 回、${n(timed.plan.cost)} クレジット。PC がスリープすると止まります` : "";
   say(line(describeTimed(timed)) + running, timed.state === "ended" && !/done|cancelled|not-needed/.test(timed.reason) ? "warning" : "info");
 }
@@ -89,7 +89,7 @@ const panelState = () => {
   const mode = currentMode();
   const assessment = { evidence, error: history.error, eligible: past.eligible, minEvidence: MIN_EVIDENCE, net: past.net, risk };
   const l = ledger.summary();
-  const back = ledger.read().findLast((x) => x.ev === "return" && x.timed && x.session === session.sessionId); // この会話を延ばして、戻って来た時の収支
+  const back = keepalive?.state().result;
   return {
     mode,
     locked: Boolean(forced),
@@ -97,7 +97,7 @@ const panelState = () => {
     extendLocked: forced === "off",
     ...describe({ mode, assessment, live }),
     estimate: history.credits > 0 ? { net: past.net, percent: (100 * past.net) / history.credits } : null,
-    extended: back ? { touches: back.touches, net: back.saved - back.spent } : null,
+    extended: back ? { touches: back.touches, net: back.net } : null,
     actual: { touches: l.touches, net: l.net },
   };
 };
@@ -121,6 +121,7 @@ async function openPanel() {
   await session.rpc.canvas.open({ canvasId: CANVAS, instanceId: CANVAS, input: {} });
 }
 
+let keepalive;
 let controller;
 const options = {
   commands: [
@@ -133,7 +134,7 @@ const options = {
         if (minutes !== null) {
           if (minutes && forced === "off") return say("環境変数 COPILOT_CACHE_KEEPALIVE で off に固定されているので、延長できません", "warning");
           if (!minutes && !extending()) return say("動いている延長はありません");
-          return extend(minutes, true); // 結果は onTimed が知らせる
+          return extend(minutes, true); // 結果は onChange が知らせる
         }
         if (/^(auto|on|off)$/.test(arg)) {
           if (forced) return void (await session.log("環境変数 COPILOT_CACHE_KEEPALIVE で固定されているので、変えられません", { level: "warning", ephemeral: true }));
@@ -151,8 +152,8 @@ const options = {
 // canvas を受けない版では、コマンドだけでつなぐ
 let hasCanvas = Boolean(canvas);
 const session = await (canvas ? joinSession({ ...options, canvases: { definitions: [canvas] } }).catch(() => ((hasCanvas = false), joinSession(options))) : joinSession(options));
-controller = createController({ session, ledger, enabled, gaps, onTimed, log: (m) => say(m, "warning") });
-session.on((e) => controller.onEvent(e));
+keepalive = attachKeepalive(session, { ledger, enabled, gaps, onChange, log: (m) => say(m, "warning") });
+controller = keepalive.controller;
 // ほかのツールのボタンなどからの合図。キャッシュが残っていない会話は、何もしない
 watchRequests(ledger.requests, ({ minutes, session: ids }) => {
   if (forced === "off" || ((ids ?? null) !== null && ![ids].flat().includes(session.sessionId))) return;
