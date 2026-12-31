@@ -12,7 +12,7 @@ const root = mkdtempSync(join(tmpdir(), "ck-"));
 const sdk = join(root, "node_modules/@microsoft/copilot-sdk");
 mkdirSync(sdk, { recursive: true });
 writeFileSync(join(sdk, "package.json"), '{ "type": "module", "exports": { "./extension": "./extension.js" } }');
-writeFileSync(join(sdk, "extension.js"), "export const joinSession = (options) => globalThis.joinSession(options);\n");
+writeFileSync(join(sdk, "extension.js"), "export const joinSession = (options) => globalThis.joinSession(options);\nexport const createCanvas = (x) => x;\n");
 const source = fileURLToPath(new URL("../extensions/cache-keepalive/", import.meta.url));
 mkdirSync(join(root, "extension"));
 for (const f of readdirSync(source).filter((f) => f.endsWith(".mjs"))) copyFileSync(join(source, f), join(root, "extension", f)); // cpSync は、パスに日本語があると別の所へ写すことがある
@@ -30,9 +30,11 @@ const tokenDetails = [["input", 200], ["cache_read", 10], ["cache_write", 250], 
 async function open(sessionId, { env } = {}) {
   let send;
   let command;
+  let canvas;
   const logs = [];
   globalThis.joinSession = async (options) => {
     command = options.commands[0].handler;
+    canvas = options.canvases.definitions[0];
     return { sessionId, on: (f) => (send = f), log: async (text) => logs.push(text), rpc: {} };
   };
   if (env) process.env.COPILOT_CACHE_KEEPALIVE = env;
@@ -41,6 +43,7 @@ async function open(sessionId, { env } = {}) {
   const emit = (type, data, age = 0) => send({ type, data, id: type, timestamp: new Date(Date.now() - age * 1000).toISOString() });
   return {
     logs,
+    canvas,
     ask: (age) => emit("user.message", { content: "依頼" }, age),
     answer: (age = 0) => {
       emit("assistant.usage", { model: "claude-sonnet-5.5", interactionType: "conversation-agent", inputTokens: 100_000, outputTokens: 200, cacheReadTokens: 99_000, cacheWriteTokens: 1000, duration: 0, cacheExpiresAt: new Date(Date.now() + (300 - age) * 1000).toISOString(), copilotUsage: { totalNanoAiu: 1.2e9, tokenDetails } }, age);
@@ -81,6 +84,7 @@ test("合図は、キャッシュが残っている会話と実行中の会話�
   await signal({ minutes: 0 }, { idle: "ended" });
   await signal({ minutes: 30, session: ["busy", "expired"] }, { busy: "pending" });
   await signal({ minutes: 30, session: "" }, {});
+  assert.deepEqual([idle, busy, expired].flatMap((s) => s.logs), []); // 合図の結果は、送った側に出る。会話には出さない
   await locked.type("30");
   assert.match(locked.logs.at(-1), /固定されている/);
 });
@@ -95,4 +99,19 @@ test("コマンド: 時間を渡すと始め、stop と off で取りやめる",
     assert.deepEqual(await changes(() => s.type(end)), { typed: "ended" }, end);
   }
   assert.equal(ledger.mode(), "off");
+});
+
+test("画面のボタンで延ばすと、会話には何も知らせず、この会話の収支を画面に出す", async () => {
+  const s = await open("panel");
+  s.ask();
+  s.answer();
+  const { url } = await s.canvas.open();
+  const press = (minutes) => fetch(url + "extend", { method: "POST", headers: { origin: new URL(url).origin, "content-type": "application/json" }, body: JSON.stringify({ minutes }) }).then((r) => r.json());
+  const now = await press(60);
+  assert.match(now.title, /まで延長しています/);
+  assert.equal(now.extended, null);
+  for (const [session, spent, saved, timed] of [["panel", 2, 1, true], ["panel", 4, 10, true], ["panel", 1, 99], ["other", 1, 99, true]])
+    ledger.add({ ev: "return", t: Date.now() / 1000, session, touches: 3, spent, saved, timed });
+  assert.deepEqual((await press(0)).extended, { touches: 3, net: 6 });
+  assert.deepEqual(s.logs, []);
 });

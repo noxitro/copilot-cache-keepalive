@@ -39,7 +39,11 @@ const setMode = (mode) => {
   if (mode === "off") controller?.extend(0); // 動いている延長も取りやめる
   else controller?.refresh();
 };
-const extend = (minutes) => controller?.extend(minutes);
+let spoken = false; // 延長の様子を会話にも知らせるか。コマンドで頼まれた時だけ。画面のボタンと合図は、それぞれの側で分かる
+const extend = (minutes, aloud = false) => {
+  spoken = aloud;
+  controller?.extend(minutes);
+};
 const extending = () => /pending|running/.test(controller?.status().timed?.state);
 
 const n = (x) => x.toFixed(2);
@@ -48,8 +52,9 @@ const line = ({ title, reason }) => title + (reason && `(${reason})`);
 
 // 時間を決めた延長の様子が変わった時と、戻って来て収支が決まった時に知らせる
 function onTimed(timed, result) {
+  if (!result) ledger.add({ ev: "timed", t: Date.now() / 1000, session: session.sessionId, model: controller.status().last?.model, ...timed });
+  if (!spoken) return;
   if (result) return say(`延長の結果: ${result.touches} 回の送信に ${n(result.spent)} クレジット使い、${n(result.saved)} クレジットの書き直しを防ぎました`);
-  ledger.add({ ev: "timed", t: Date.now() / 1000, session: session.sessionId, model: controller.status().last?.model, ...timed });
   const running = timed.state === "running" ? `。送信は最大 ${timed.plan.touches} 回、${n(timed.plan.cost)} クレジット。PC がスリープすると止まります` : "";
   say(line(describeTimed(timed)) + running, timed.state === "ended" && !/done|cancelled|not-needed/.test(timed.reason) ? "warning" : "info");
 }
@@ -84,6 +89,7 @@ const panelState = () => {
   const mode = currentMode();
   const assessment = { evidence, error: history.error, eligible: past.eligible, minEvidence: MIN_EVIDENCE, net: past.net, risk };
   const l = ledger.summary();
+  const back = ledger.read().findLast((x) => x.ev === "return" && x.timed && x.session === session.sessionId); // この会話を延ばして、戻って来た時の収支
   return {
     mode,
     locked: Boolean(forced),
@@ -91,6 +97,7 @@ const panelState = () => {
     extendLocked: forced === "off",
     ...describe({ mode, assessment, live }),
     estimate: history.credits > 0 ? { net: past.net, percent: (100 * past.net) / history.credits } : null,
+    extended: back ? { touches: back.touches, net: back.saved - back.spent } : null,
     actual: { touches: l.touches, net: l.net },
   };
 };
@@ -126,7 +133,7 @@ const options = {
         if (minutes !== null) {
           if (minutes && forced === "off") return say("環境変数 COPILOT_CACHE_KEEPALIVE で off に固定されているので、延長できません", "warning");
           if (!minutes && !extending()) return say("動いている延長はありません");
-          return extend(minutes); // 結果は onTimed が知らせる
+          return extend(minutes, true); // 結果は onTimed が知らせる
         }
         if (/^(auto|on|off)$/.test(arg)) {
           if (forced) return void (await session.log("環境変数 COPILOT_CACHE_KEEPALIVE で固定されているので、変えられません", { level: "warning", ephemeral: true }));

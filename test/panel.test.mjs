@@ -38,7 +38,7 @@ test("時間を決めた延長が動いていれば、設定によらず、い�
   const until = Date.now();
   const show = (timed, mode = "off") => describe({ mode, assessment: good, live: { status: "off", timed: { until, ...timed } } });
   assert.match(show({ state: "pending" }).title, /^\d+:\d\d まで延長します$/);
-  assert.match(show({ state: "running", plan: { cost: 12.7, gain: 19.8 } }).reason, /約 7\.1 クレジットの節約の見込み/);
+  assert.match(show({ state: "running", plan: { cost: 12.7, gain: 19.8 } }).reason, /約 7\.1 クレジットの節約の見込み。PC がスリープすると止まります/);
   assert.match(show({ state: "ended", reason: "timed: would-not-pay", plan: { longest: 40 } }).reason, /40 分まで/);
   assert.match(show({ state: "ended", reason: "timed: would-not-pay", plan: { longest: 0 } }).reason, /節約にならない/);
   assert.match(show({ state: "ended", reason: "too late: cache already expired" }).reason, /期限が切れた/);
@@ -59,6 +59,21 @@ test("設定画面: ダブルクリックの 2 回目は受けず、普通のク
   });
   for (const [minutes, detail] of [["60", 1], ["0", 2], ["30", 0], [undefined, 1]]) click({ detail, target: { dataset: { minutes } } }); // detail は、続けて押した回数。キーボードなら 0
   assert.deepEqual(sent, ['{"minutes":60}', '{"minutes":30}']);
+});
+
+test("設定画面: 前回の延長は、延ばした会話だけに出す", async () => {
+  const code = readFileSync(new URL("../extensions/cache-keepalive/ui/app.js", import.meta.url), "utf8");
+  const show = async (extended) => {
+    const all = {};
+    const get = (id) => (all[id] ??= { textContent: "", toggleAttribute() {}, querySelectorAll: () => [], contains: () => false, addEventListener() {} });
+    const state = { title: "", reason: "", mode: "auto", estimate: null, actual: { touches: 0 }, extended };
+    runInNewContext(code, { Intl, setInterval() {}, document: { getElementById: get, querySelector: () => get("main"), addEventListener() {} }, fetch: async () => ({ ok: true, json: async () => state }) });
+    await new Promise(setImmediate);
+    return [all["extended-row"].hidden, all.extended?.textContent];
+  };
+  assert.deepEqual(await show(null), [true, undefined]);
+  assert.deepEqual(await show({ touches: 13, net: 6.07 }), [false, "6.1 クレジット節約(13 回)"]);
+  assert.deepEqual(await show({ touches: 2, net: -1.28 }), [false, "1.3 クレジット増加(2 回)"]);
 });
 
 test("設定画面: 正しい要求だけが設定を変える", async () => {

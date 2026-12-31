@@ -42,7 +42,10 @@ export function describeTimed(t) {
 
 /** 画面の一番上に出す { title, reason }。reason は無ければ空。 */
 export function describe({ mode, assessment: a, live }) {
-  if (live.timed) return describeTimed(live.timed);
+  if (live.timed) {
+    const { title, reason } = describeTimed(live.timed);
+    return { title, reason: live.timed.state === "running" ? `${reason}。PC がスリープすると止まります` : reason };
+  }
   if (mode === "off") return { title: "保温はオフです", reason: "" };
   if (mode === "auto" && !a.evidence) {
     const reason = a.error && !/not found/.test(a.error)

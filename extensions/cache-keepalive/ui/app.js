@@ -19,6 +19,8 @@ const credits = (net) => {
   return n === "0.0" ? "増減なし" : `${n} クレジット${net > 0 ? "節約" : "増加"}`;
 };
 
+const result = (x) => `${credits(x.net)}(${x.touches.toLocaleString("ja-JP")} 回)`;
+
 function render(s) {
   put("title", s.title);
   put("reason", s.reason);
@@ -32,7 +34,9 @@ function render(s) {
   if (extend.contains(focused) && focused.hidden) extend.querySelector("button:not([hidden])").focus(); // 押したボタンが入れ替わったら、代わりへ移す
   message(s.locked ? "環境変数 COPILOT_CACHE_KEEPALIVE で固定されています" : saveError, !s.locked && saveError !== "");
   put("estimate", s.estimate ? `${credits(s.estimate.net)}(${number.format(Math.abs(s.estimate.percent))}%)` : "記録なし");
-  put("actual", s.actual.touches ? `${credits(s.actual.net)}(${s.actual.touches.toLocaleString("ja-JP")} 回)` : "まだありません");
+  $("extended-row").hidden = !s.extended;
+  if (s.extended) put("extended", result(s.extended));
+  put("actual", s.actual.touches ? result(s.actual) : "まだありません");
   main.hidden = false;
 }
 
