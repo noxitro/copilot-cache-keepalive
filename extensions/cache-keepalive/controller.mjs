@@ -7,6 +7,8 @@ const EXPIRED = "too late: cache already expired";
 const MISSED = "stopped: warm-ups did not hit the cache";
 const WENT_ON = "stopped: work went on after the warm-up";
 const BACKGROUND = /^(system|agent|autopilot|schedule|automation)/; // 人が打ったのではない依頼の source
+// 一言の間に入ったら、その一言を消さない記録。消す操作は後ろの記録もすべて消すので、変えたモデルや設定、それをモデルに伝える指示、予約、圧縮、! で動かしたコマンドの出力まで失われる
+const LASTING = /^(session\.(mode|compaction|schedule|canvas|permission|\w+_changed$)|instruction\.update$|tool\.user_requested$|subagent\.(de)?selected$)/;
 const WEEK = 7 * 86400;
 const TTLS = [300, 1800, 3600, 86400];
 
@@ -38,7 +40,7 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
   let nudge = null; // 利用者の Stop フックが返した「続けよ」の文。直後に、人の依頼と同じ形(source なし)で届く
   let wait = null; // 今の待機 { since, k, spent, touched, timed, timedSpent, kept }
   let timed = null; // 時間を決めた延長 { minutes, until, state: pending|running|ended, reason, plan, used }。終わった後も、人の次の依頼までは残す
-  let touching = null; // 送信中の保温 { wait, asked, messageEventId, usage, foreign, looks, cut, over, end }
+  let touching = null; // 送信中の保温 { wait, asked, messageEventId, usage, foreign, mixed, noticed, looks, cut, over, end }
   let misses = 0; // 続けて外れた回数
   let status = "waiting for a turn";
   let pendingReturn = null;
@@ -52,6 +54,7 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
   const running = () => timed?.state === "running";
   const active = () => running() || timed?.state === "pending";
   const otherMode = () => (mode === "interactive" ? null : `not warming: ${mode} mode`);
+  const stopped = () => status.startsWith("stopped"); // 止めて終えた待機。時間を決めた延長を始めない限り、再開しない
   const change = (x) => {
     Object.assign(timed, x);
     onTimed(timed);
@@ -78,8 +81,8 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
     const plan = remaining();
     const reason = now() >= timed.until ? "timed: done" : otherMode() ?? (expired() ? EXPIRED : misses >= 2 ? MISSED : plan.touches === 0 ? "timed: not-needed" : plan.pays ? null : "timed: would-not-pay");
     Object.assign(timed, { plan, reason, state: reason ? "ended" : "running" });
-    if (running() || (enabled() && !expired())) arm();
-    else stop(reason);
+    if (running() || (enabled() && !expired() && !stopped())) arm();
+    else if (!stopped()) stop(reason);
     if (reason || !again) onTimed(timed);
   }
 
@@ -128,8 +131,7 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
     if (running()) return;
     if (!enabled()) return stop("off");
     if (status === "off") status = otherMode() ?? "waiting for a turn";
-    // 止めて終えた待機(stopped)は、画面を開いただけでは再開しない
-    if (wait && last && !timer && !touching && !otherMode() && !status.startsWith("stopped") && last.expires > now()) arm();
+    if (wait && last && !timer && !touching && !otherMode() && !stopped() && last.expires > now()) arm();
   }
 
   async function knownExpiry() {
@@ -198,7 +200,7 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
     if (asked) timed.used = true;
     Object.assign(w, mark);
     const before = last;
-    const mine = (touching = { wait: w, asked, messageEventId: null, usage: null, foreign: false, looks: 0, cut: false });
+    const mine = (touching = { wait: w, asked, messageEventId: null, usage: null, foreign: false, mixed: false, noticed: false, looks: 0, cut: false });
     const ended = new Promise((r) => (mine.end = () => r((mine.over = true)))); // 待機に戻ったら終わる。autopilot だと、sendAndWait は時間切れまで待ち続ける
     try {
       // 回数の上限(maxToolTurns)は付けない。待つ間に人が割り込むと、その依頼も同じ枠に入り、答えないまま終わる。
@@ -215,11 +217,11 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
     // 時間を決めた延長の 1 回目は残す。直前の応答もキャッシュに入り、後の回でも戻った時でも、書き直さずに済む。
     // 外れた回も残す。全部を書き直した分は、その一言までそろっていないと次に読めない
     const keep = alone && w.timed && (!hit || !w.kept);
-    // ほかは、利用者が続きを打っていなければ、保温のやり取りを履歴から消す。打っていれば残す(数十トークン)。
+    // ほかは、間に何も入っていなければ、保温のやり取りを履歴から消す。人の依頼や、残すべき記録が入っていれば残す(数十トークン)。
     // 作業が終わる瞬間に届いた依頼は、始まるまで「待っている依頼」に出ないことがあるので、0.3 秒待ってから確かめる
-    const erase = !keep && mine.messageEventId;
-    for (let i = 0; erase && !mine.foreign && i < 6; i++) await pause(50);
-    if (erase && !mine.foreign && !(await queueBusy()) && !mine.foreign) {
+    const erase = () => !keep && mine.messageEventId && !mine.foreign && !mine.mixed;
+    for (let i = 0; erase() && i < 6; i++) await pause(50);
+    if (erase() && !(await queueBusy()) && erase()) {
       try {
         await session.rpc.history.truncate({ eventId: mine.messageEventId });
       } catch (e) {
@@ -243,13 +245,21 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
     if (here && last === before) arm();
   }
 
+  // 一言と同じ作業の中で、頼まれた作業が始まった。ここからは保温のやり取りとして扱わず、止めも消しもしない
+  function giveWay(at) {
+    touching.foreign = true;
+    resume(at);
+  }
+
   function onEvent(e) {
     if (e.agentId) return; // サブエージェントの分
     const d = e.data ?? {};
     const at = Date.parse(e.timestamp ?? "") || now();
+    if (touching && !e.ephemeral && (LASTING.test(e.type) || d.isUserRequested)) touching.mixed = true;
     if (e.type === "user.message") {
       if (touching && !touching.messageEventId && String(d.content ?? "").includes(TOUCH_PROMPT)) {
         touching.messageEventId = e.id;
+        if (/<\w+_changed/.test(d.transformedContent)) touching.mixed = true; // CLI が 1 回だけ付ける「作業フォルダが変わった」などの知らせ
         return;
       }
       const nudged = nudge !== null && d.content === nudge;
@@ -261,15 +271,13 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
       if ((!active() || timed.used) && !nudged && !BACKGROUND.test(d.source ?? "")) timed = null;
       resume(at);
     } else if (e.type === "system.notification") {
-      // 裏の作業が終わった知らせが、一言の返事に続いて届いた。ここからは頼まれた作業なので、止めも消しもしない
-      if (touching && !touching.foreign) {
-        touching.foreign = true;
-        resume(at);
-      }
+      // 一言が届いてから返事までの間なら、たまっていた知らせを、一言が一緒に受け取っただけ。その前か後なら、裏の作業が終わって、その続きが始まる
+      if (touching && !touching.foreign) touching.messageEventId && !touching.usage ? (touching.mixed = touching.noticed = true) : giveWay(at);
     } else if (e.type === "assistant.turn_start") {
       if (wait && !touching) resume(at);
     } else if (e.type === "assistant.message") {
-      if (touching && !touching.foreign && d.toolRequests?.length) void cut();
+      // 一緒に受け取った知らせがあれば、道具を使うのは、その続きかもしれない
+      if (touching && !touching.foreign && d.toolRequests?.length) touching.noticed ? giveWay(at) : void cut();
     } else if (e.type === "assistant.usage") {
       if (d.interactionType && !/^conversation-(agent|user)$/.test(d.interactionType)) return;
       const cost = (d.copilotUsage?.totalNanoAiu ?? 0) / 1e9;

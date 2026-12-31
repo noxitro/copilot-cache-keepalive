@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { minutesOf, watchRequests } from "../extensions/cache-keepalive/extend.mjs";
+import { collect, minutesOf, watchRequests } from "../extensions/cache-keepalive/extend.mjs";
 import { openLedger } from "../extensions/cache-keepalive/ledger.mjs";
 
 const temp = (t) => {
@@ -75,8 +75,32 @@ test("合図: 書いた時だけ動く。属性や権限が変わっただけで
   }
   assert.deepEqual(got, []);
   writeFileSync(file, '{"minutes": 60}'); // 同じ中身でも、書けば合図になる
-  await pause();
+  for (let i = 0; i < 20 && !got.length; i++) await pause(); // 混んだ PC では遅れる
   assert.deepEqual(got, [60]);
+});
+
+test("合図: ファイルを空にしてから書き終えるまでの間に見に行っても、1 回だけ動く", (t) => {
+  const file = join(temp(t), "extend.json");
+  writeFileSync(file, '{"minutes": 60}');
+  const got = [];
+  let see; // 見に行くたびに、変わっていれば呼ばれるもの
+  watchRequests(file, (x) => got.push(x.minutes), (_file, _options, call) => (see = call));
+  const looks = (...stats) => stats.reduce((before, stat) => (see(stat, before), stat));
+  looks({ size: 15, mtimeMs: 1 }, { size: 0, mtimeMs: 2 }, { size: 15, mtimeMs: 3 }); // 空の時に見ても、読む時には書き終わっている
+  assert.deepEqual(got, [60]);
+  looks({ size: 15, mtimeMs: 3 }, { size: 0, mtimeMs: 4 }, { size: 15, mtimeMs: 4 }); // 更新の時刻が粗いファイルシステム
+  assert.deepEqual(got, [60, 60]);
+  looks({ size: 15, mtimeMs: 4 }, { size: 15, mtimeMs: 4 }, { size: 0, mtimeMs: 0 }); // 属性が変わった後に、消えた
+  assert.deepEqual(got, [60, 60]);
+});
+
+test("合図への返事: 無い間は待ち足し、遅れて届き始めたら、あと 1 回だけ待つ", async () => {
+  for (const [sizes, reads, size] of [[[2, 3], 1, 2], [[0, 1, 2, 3], 3, 2], [[0, 0, 0, 0, 0, 0, 1], 6, 0]]) {
+    let n = 0;
+    let waited = 0;
+    const replies = await collect(() => ({ size: sizes[n++] }), async (ms) => (waited += ms));
+    assert.deepEqual([n, replies.size, waited], [reads, size, 1500 + 500 * (reads - 1)]);
+  }
 });
 
 test("extend.bat は、引数をそのまま渡す。引数が無ければ 60 分を頼み、窓を閉じる前に待つ", { skip: process.platform !== "win32" }, async (t) => {

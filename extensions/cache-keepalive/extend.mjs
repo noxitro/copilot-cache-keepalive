@@ -9,6 +9,7 @@ import { openLedger } from "./ledger.mjs";
 import { describeTimed } from "./panel.mjs";
 
 const POLL = 500; // 合図を見に行く間隔(ミリ秒)。これより短い間に次を書くと、前の合図は読まれない
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 export const validMinutes = (x) => typeof x === "number" && x >= 0 && x <= 1440;
 
 /** 「60」「30分」「1h」「1.5 時間」を分にする。読めなければ null。 */
@@ -19,15 +20,28 @@ export function minutesOf(text = "") {
 }
 
 /** 合図を見張り、届くたびに act({ minutes, session }) を呼ぶ。session は ID かその配列で、無ければすべての会話。始める前からあった合図は使わない。 */
-export function watchRequests(file, act) {
-  watchFile(file, { interval: POLL, persistent: false }, (stat, before) => {
-    if (!stat.mtimeMs || stat.mtimeMs === before.mtimeMs) return; // 消えただけか、属性などが変わっただけ
+export function watchRequests(file, act, watch = watchFile) {
+  watch(file, { interval: POLL, persistent: false }, (stat, before) => {
+    // 空なのは、消えたか、書いている途中。中身を書き終えた時に、もう一度呼ばれる。時刻が同じなら、属性などが変わっただけ
+    if (!stat.size || (before.size && stat.mtimeMs === before.mtimeMs)) return;
     try {
       const { minutes, session } = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
       if (validMinutes(minutes)) act({ minutes, session });
     } catch {} // 形の違うものは使わない
   });
   return () => unwatchFile(file);
+}
+
+/** 合図への返事を集める。PC が混んでいると遅れるので、1 つも無い間は待ち足す(最長で合計 4 秒)。遅れて届き始めたら、ほかの会話の分も、あと 1 回だけ待つ。 */
+export async function collect(read, wait = pause) {
+  await wait(POLL + 1000);
+  let replies = read();
+  for (let i = 0, late = !replies.size; i < 5 && late; i++) {
+    late = !replies.size;
+    await wait(POLL);
+    replies = read();
+  }
+  return replies;
 }
 
 async function main([text, flag, ids]) {
@@ -41,15 +55,7 @@ async function main([text, flag, ids]) {
   const sent = Date.now() / 1000;
   mkdirSync(dirname(ledger.requests), { recursive: true });
   writeFileSync(ledger.requests, JSON.stringify({ minutes, session }) + "\n", "utf8");
-  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
-  const read = () => new Map(ledger.read().filter((x) => x.ev === "timed" && x.t >= sent && (session?.includes(x.session) ?? true)).map((x) => [x.session, x]));
-  await pause(POLL + 1000);
-  let replies = read();
-  // PC が混んでいると遅れるので、返事が 1 つも無い間は、もう少し待つ
-  for (let i = 0; i < 5 && !replies.size; i++) {
-    await pause(POLL);
-    replies = read();
-  }
+  const replies = await collect(() => new Map(ledger.read().filter((x) => x.ev === "timed" && x.t >= sent && (session?.includes(x.session) ?? true)).map((x) => [x.session, x])));
   for (const x of replies.values()) {
     const { title, reason } = describeTimed(x);
     console.log(`${x.model ?? "(依頼の途中)"}: ${title}${reason && `(${reason})`}`);

@@ -10,7 +10,7 @@ const rounds = async (n) => {
   for (let i = 0; i < n; i++) await new Promise(setImmediate);
 };
 
-function rig({ enabled = () => true, returns = Array(100).fill(400), touch = {}, typed = () => false, behind = () => false, after = () => false, reply, stuck = false, old = false, refused = 0, long = false, early = false, queue = () => false, started = () => false, source, usage: base = {}, slow = 0, breath = 1, checking = () => {}, known = () => null, summary = () => ({ net: 0 }) } = {}) {
+function rig({ enabled = () => true, returns = Array(100).fill(400), touch = {}, typed = () => false, behind = () => false, after = () => false, reply, stuck = false, old = false, refused = 0, long = false, early = () => {}, told = "", during = () => {}, queue = () => false, started = () => false, source, usage: base = {}, slow = 0, breath = 1, checking = () => {}, known = () => null, summary = () => ({ net: 0 }) } = {}) {
   let now = T0;
   let timer = null;
   let id = 0;
@@ -24,6 +24,8 @@ function rig({ enabled = () => true, returns = Array(100).fill(400), touch = {},
   let aborts = 0;
   let withdrawn = 0;
   let working = false; // 依頼の実行中
+  const faults = []; // CLI に頼んではいけないこと。controller は CLI の失敗を飲み込むので、advance の終わりに確かめる
+  const must = (ok, why) => ok || faults.push(why);
   const interrupt = async () => {
     if (stuck) throw new Error("stuck");
     aborts++;
@@ -49,14 +51,19 @@ function rig({ enabled = () => true, returns = Array(100).fill(400), touch = {},
   const session = {
     sessionId: "s",
     async sendAndWait(m) {
-      if (early) emit("session.idle", { mode: "interactive" }); // 一言が届く前の、ほかの依頼の終わり
-      emit("user.message", { content: m.prompt });
+      early(); // 一言が届く前に、CLI で起きたこと
+      if (reply === "lost") {
+        sent.push(m);
+        throw new Error("lost"); // 一言が会話に届かなかった
+      }
+      emit("user.message", { content: m.prompt, transformedContent: `<current_datetime>x</current_datetime>\n\n${told}${m.prompt}` });
       sent.push({ ...m, id: `e${id}` });
+      during(emit);
       await pause();
       const human = () => {
-        if (source === "notice") {
+        if (/^notice/.test(source)) {
           emit("system.notification", { kind: { type: "shell_detached_completed" } }); // 切り離したシェルが終わった
-          emit("assistant.message", { toolRequests: [{}] }); // CLI が、出力を読む道具を付ける
+          if (source === "notice") emit("assistant.message", { toolRequests: [{}] }); // CLI が、出力を読む道具を付ける
           return usage();
         }
         emit("user.message", { content: "続けて", source });
@@ -114,12 +121,12 @@ function rig({ enabled = () => true, returns = Array(100).fill(400), touch = {},
       if (after()) void rounds(3).then(human); // 終わる瞬間に届いた依頼は、始まるまで、待っている依頼の一覧に出ないことがある
     },
     abort: async () => {
-      assert.ok(old, "待っている依頼も消える");
+      must(old, "abort で、待っている依頼も消えた");
       await interrupt();
     },
     rpc: {
       interruptMainTurn: old ? undefined : async ({ flushQueued }) => {
-        assert.ok(flushQueued, "同時に届いた依頼が消える");
+        must(flushQueued, "同時に届いた依頼が消えた");
         await interrupt();
       },
       queue: {
@@ -144,7 +151,7 @@ function rig({ enabled = () => true, returns = Array(100).fill(400), touch = {},
       },
       history: {
         truncate: async (x) => {
-          assert.ok(!working, "実行中に消すと、済むまで待たされ、その間に始まった依頼まで消える");
+          must(!working, "依頼の実行中に消した。済むまで待たされ、その間に始まった依頼まで消える");
           truncated.push(x.eventId);
         },
       },
@@ -169,6 +176,7 @@ function rig({ enabled = () => true, returns = Array(100).fill(400), touch = {},
       t.f();
       await rounds(20);
     }
+    assert.deepEqual(faults, []);
     now = end;
   };
   return { c, emit, usage, turn, advance, entries, truncated, sent, nudges, logs, timed, get aborts() { return aborts; }, get withdrawn() { return withdrawn; }, get now() { return now; }, get timer() { return timer; } };
@@ -248,7 +256,7 @@ test("一言の返事を待つ間にモデルを変えたら、その待機で�
     assert.deepEqual([r.sent.length, r.entries.length], [1, 0]);
     r.emit("session.model_change", {});
     await rounds(100);
-    assert.equal(r.entries.length, 1); // 送った分は記録する
+    assert.deepEqual([r.entries.length, r.truncated.length], [1, 0]); // 送った分は記録する。一言を消すと、変えたモデルも元に戻る
     await r.advance(3600);
     assert.equal(r.sent.length, 1);
     assert.match(r.c.status().status, /model_change/);
@@ -340,6 +348,14 @@ test("一言の失敗は知らせる。後に続いた依頼が長くて時間�
   failed.turn();
   await failed.advance(280);
   assert.match(failed.logs.join(), /boom/);
+  const lost = rig({ reply: "lost" }); // 届かなかった一言の終わりは、来ない
+  lost.turn();
+  lost.turn();
+  await lost.advance(280);
+  assert.match(lost.c.status().status, /no usage/);
+  lost.turn();
+  await lost.advance(280);
+  assert.deepEqual([lost.sent.length, lost.truncated.length], [2, 0]);
   const long = rig({ typed: () => true, long: true });
   long.turn();
   long.turn();
@@ -351,7 +367,7 @@ test("一言の失敗は知らせる。後に続いた依頼が長くて時間�
   assert.ok(long.timer);
 });
 
-test("一言への返事で終わらず、道具を使い始めたり autopilot の続きが始まったりしたら、中断して履歴から消す", async () => {
+test("一言への返事で終わらず、道具を使い始めたり autopilot の続きが始まったりしたら、中断する", async () => {
   for (const [reply, reason] of [["tool", /went on/], ["autopilot", /autopilot mode/]])
     for (const extend of [false, true]) {
       const r = rig({ ...(extend && off), reply });
@@ -360,7 +376,7 @@ test("一言への返事で終わらず、道具を使い始めたり autopilot 
       if (extend) r.c.extend(30);
       await r.advance(3600);
       assert.equal(r.aborts, 1, reply);
-      assert.deepEqual(r.truncated, r.sent.map((x) => x.id)); // 時間を決めた延長の 1 回目でも残さない
+      assert.deepEqual(r.truncated, reply === "tool" ? r.sent.map((x) => x.id) : []); // 時間を決めた延長の 1 回目でも残さない。autopilot は、切り替えた記録まで消えるので残す
       assert.equal(r.entries.length, 1);
       assert.match(r.c.status().status, reason);
       if (extend) assert.deepEqual([last(r).state, r.c.status().status], ["ended", last(r).reason]);
@@ -370,6 +386,10 @@ test("一言への返事で終わらず、道具を使い始めたり autopilot 
   opened.turn();
   await opened.advance(280);
   opened.c.refresh(); // 設定画面を開いた時
+  assert.equal(opened.timer, null);
+  assert.match(opened.c.status().status, /went on/);
+  opened.c.extend(600); // 得にならず断った時も、止めた保温は再開しない
+  assert.equal(last(opened).reason, "timed: would-not-pay");
   assert.equal(opened.timer, null);
   assert.match(opened.c.status().status, /went on/);
   const again = rig({ ...off, reply: "tool" });
@@ -432,8 +452,8 @@ test("一言の作業が終わる瞬間に届いた人の依頼を、履歴か�
 });
 
 test("裏の作業の完了の知らせが、一言の返事に続いて届いても、止めも消しもしない。延長は続ける", async () => {
-  for (const arrive of [{ typed: () => true }, { reply: "hook", behind: () => true }]) {
-    const r = rig({ ...off, ...arrive, source: "notice" });
+  for (const arrive of [{ typed: () => true }, { typed: () => true, source: "notice-text" }, { reply: "hook", behind: () => true }]) {
+    const r = rig({ ...off, source: "notice", ...arrive });
     r.turn();
     r.c.extend(60);
     await r.advance(280);
@@ -471,25 +491,102 @@ test("人の依頼が、Stop フックの続きと重なっても、道具を使
   }
 });
 
+test("一言が届く前に、裏の作業の知らせで作業が始まったら、その作業を一言の返事と取り違えない", async () => {
+  for (const extend of [false, true]) {
+    const early = () => {
+      if (r.sent.length) return;
+      r.emit("system.notification", { kind: { type: "shell_detached_completed" } });
+      r.emit("assistant.turn_start", {});
+      r.usage();
+      r.emit("assistant.message", { toolRequests: [] });
+    };
+    const r = rig({ ...(extend && off), early });
+    r.turn();
+    r.turn();
+    if (extend) r.c.extend(60);
+    await r.advance(280);
+    assert.deepEqual([r.sent.length, r.aborts, r.truncated.length], [1, 0, 0]);
+    assert.doesNotMatch(r.c.status().status, /stopped/);
+    await r.advance(270);
+    assert.equal(r.sent.length, 2); // 作業が済んだら、また待機になる
+  }
+});
+
 test("一言が届く前に、ほかの依頼の終わりが届いても、一言の返事を待つ", async () => {
-  const r = rig({ early: true, slow: 2 });
+  const r = rig({ early: () => r.emit("session.idle", { mode: "interactive" }), slow: 2 });
   r.turn();
   r.turn();
   await r.advance(280);
   assert.deepEqual([r.entries.length, r.truncated.length], [1, 1]);
 });
 
-test("確かめている間に一言が終わっていたら、中断しない", async () => {
-  let over = false;
-  const queue = () => {
-    if (r.sent.length && !over) r.emit("session.idle", { mode: "interactive" }, (over = true));
-    return false;
-  };
-  const r = rig({ reply: "tool", queue });
-  r.turn();
-  r.turn();
-  await r.advance(280);
-  assert.deepEqual([r.sent.length, over, r.aborts], [1, true, 0]);
+test("確かめている間に、一言が終わるか、人の依頼が届いたら、中断しない。履歴も消さない", async () => {
+  for (const [reply, type, data, truncated] of [["tool", "session.idle", { mode: "interactive" }, 1], ["tool", "user.message", { content: "続けて" }, 0], [undefined, "user.message", { content: "続けて" }, 0]]) {
+    let came = false;
+    const queue = () => {
+      if (r.sent.length && !came) r.emit(type, data, (came = true));
+      return false;
+    };
+    const r = rig({ reply, queue });
+    r.turn();
+    r.turn();
+    await r.advance(280);
+    assert.deepEqual([r.sent.length, came, r.aborts, r.truncated.length], [1, true, 0, truncated], `${reply} ${type}`);
+  }
+});
+
+test("一言の間に入った記録(モデルや設定の変更、予約、圧縮、! で動かしたコマンド)を、一言と一緒に消さない", async () => {
+  const lasting = [["session.model_change"], ["session.mode_changed", { newMode: "plan" }], ["session.permission_grants_recorded"], ["session.service_tier_changed"], ["session.session_limits_changed"], ["session.context_changed"], ["session.schedule_created"], ["session.compaction_start"], ["session.canvas.recorded"], ["session.mode_notice_delivered"], ["instruction.update"], ["subagent.selected"], ["tool.user_requested"], ["tool.execution_complete", { isUserRequested: true }]];
+  const others = [["session.background_tasks_changed", {}, { ephemeral: true }], ["session.usage_checkpoint"], ["session.info"], ["tool.execution_complete"], ["session.model_change", {}, { agentId: "sub" }]];
+  for (const [when, setting] of [["返事を待つ間", { slow: 15 }], ["消す前の 0.3 秒", { breath: 10 }]])
+    for (const [list, truncated] of [[lasting, 0], [others, 1]])
+      for (const [type, data = {}, x] of list) {
+        const r = rig(setting);
+        r.turn();
+        r.turn();
+        await r.advance(280);
+        assert.deepEqual([r.sent.length, r.entries.length], [1, 0]);
+        r.emit(type, data, x);
+        await rounds(200);
+        assert.deepEqual([r.entries.length, r.truncated.length], [1, truncated], `${when} ${type}`);
+      }
+
+  const tool = rig({ reply: "tool", during: (emit) => emit("session.session_limits_changed", {}) });
+  tool.turn();
+  tool.turn();
+  await tool.advance(280);
+  assert.deepEqual([tool.aborts, tool.truncated.length], [1, 0]); // 頼まれていない作業は、間に記録が入っていても止める
+
+  const moved = rig({ told: "<working_directory_changed>x</working_directory_changed>\n\n" }); // 作業フォルダを変えた知らせは、次の依頼に 1 回だけ付く
+  moved.turn();
+  moved.turn();
+  await moved.advance(280);
+  assert.deepEqual([moved.sent.length, moved.entries.length, moved.truncated.length], [1, 1, 0]);
+});
+
+test("たまっていた知らせを一言が一緒に受け取っても、収支に載せて保温を続ける。知らせは消さず、その続きの作業も止めない", async () => {
+  for (const extend of [false, true]) {
+    const r = rig({ ...(extend && off), slow: 15 });
+    r.turn();
+    r.turn();
+    if (extend) r.c.extend(60);
+    await r.advance(280);
+    r.emit("system.notification", { kind: { type: "unclassified" } });
+    await rounds(100);
+    assert.deepEqual(r.entries.map((x) => x.ev), ["touch"]);
+    assert.deepEqual([r.truncated.length, r.c.status().touched], [0, 1]);
+    if (extend) assert.equal(r.timed.length, 1); // 席を外している間に、結果を知らせない
+    await r.advance(270);
+    await rounds(100);
+    assert.deepEqual([r.sent.length, r.c.status().touched], [2, 2]);
+  }
+  const work = rig({ reply: "tool", during: (emit) => emit("system.notification", { kind: { type: "shell_detached_completed" } }) }); // 知らせを読んで、モデルが作業を始めた
+  work.turn();
+  work.turn();
+  await work.advance(280);
+  assert.deepEqual([work.aborts, work.truncated.length], [0, 0]);
+  assert.deepEqual(work.entries.map((x) => x.ev).sort(), ["return", "touch"]);
+  assert.ok(work.timer); // 作業が済んだら、また待機になる
 });
 
 test("一言への返事が 1 回の呼び出しで終わらなかったら、その待機ではもう送らない", async () => {
@@ -555,7 +652,7 @@ test("送っている間に autopilot へ切り替えて、続きが始まらな
   r.turn();
   r.turn();
   await r.advance(280);
-  assert.deepEqual([r.entries.length, r.truncated.length, r.aborts], [1, 1, 0]);
+  assert.deepEqual([r.entries.length, r.truncated.length, r.aborts], [1, 0, 0]);
   await r.advance(280);
   assert.equal(r.sent.length, 1);
   assert.match(r.c.status().status, /autopilot mode/);
@@ -631,12 +728,17 @@ test("待機中に plan や autopilot へ切り替えたら送らない。延長
   }
 });
 
-test("送信待ちの依頼があれば送らない", async () => {
-  const r = rig({ queue: () => true });
-  r.turn();
-  r.turn();
-  await r.advance(600);
-  assert.equal(r.sent.length, 0);
+test("送信待ちの依頼があれば送らない。確かめられない時も送らない", async () => {
+  const fail = () => {
+    throw new Error("closed");
+  };
+  for (const queue of [() => true, fail]) {
+    const r = rig({ queue });
+    r.turn();
+    r.turn();
+    await r.advance(600);
+    assert.equal(r.sent.length, 0);
+  }
 });
 
 test("CLI の本体が期限を延ばしていたら、その期限の前まで送らない", async () => {

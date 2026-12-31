@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { openLedger } from "../extensions/cache-keepalive/ledger.mjs";
 
 // 拡張の写しを、作り物の SDK の隣に置いて動かす。記録も一時フォルダに書く
@@ -52,14 +53,20 @@ async function open(sessionId, { env } = {}) {
 /** f の間に、どの会話の延長がどうなったか。 */
 async function changes(f) {
   const n = ledger.read().length;
-  await f();
-  return Object.fromEntries(ledger.read().slice(n).filter((x) => x.ev === "timed").map((x) => [x.session, x.state]));
+  const seen = () => Object.fromEntries(ledger.read().slice(n).filter((x) => x.ev === "timed").map((x) => [x.session, x.state]));
+  await f(seen);
+  return seen();
 }
-const signal = (x) =>
-  changes(async () => {
+/** 合図を書くと、どの会話の延長がどうなるか。混んだ PC では遅れるので、want がそろうまで待ち、余分が届かないかも見る。 */
+async function signal(x, want) {
+  const pause = () => new Promise((r) => setTimeout(r, 900));
+  const got = await changes(async (seen) => {
     writeFileSync(ledger.requests, JSON.stringify(x));
-    await new Promise((r) => setTimeout(r, 900));
+    await pause();
+    for (let i = 0; i < 20 && !isDeepStrictEqual(seen(), want); i++) await pause();
   });
+  assert.deepEqual(got, want);
+}
 
 test("合図は、キャッシュが残っている会話と実行中の会話だけに効き、宛先があれば、その会話だけに効く", async () => {
   ledger.setMode("off"); // 設定がオフでも効く
@@ -69,11 +76,11 @@ test("合図は、キャッシュが残っている会話と実行中の会話�
     s.answer(age);
   }
   busy.ask();
-  assert.deepEqual(await signal({ minutes: 60 }), { idle: "running", busy: "pending" });
-  assert.deepEqual(await signal({ minutes: 0, session: "busy" }), { busy: "ended" });
-  assert.deepEqual(await signal({ minutes: 0 }), { idle: "ended" });
-  assert.deepEqual(await signal({ minutes: 30, session: ["busy", "expired"] }), { busy: "pending" });
-  assert.deepEqual(await signal({ minutes: 30, session: "" }), {});
+  await signal({ minutes: 60 }, { idle: "running", busy: "pending" });
+  await signal({ minutes: 0, session: "busy" }, { busy: "ended" });
+  await signal({ minutes: 0 }, { idle: "ended" });
+  await signal({ minutes: 30, session: ["busy", "expired"] }, { busy: "pending" });
+  await signal({ minutes: 30, session: "" }, {});
   await locked.type("30");
   assert.match(locked.logs.at(-1), /固定されている/);
 });
