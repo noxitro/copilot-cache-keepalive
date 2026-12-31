@@ -29,6 +29,7 @@ test("controller の記録を、英語のまま画面に出さない", () => {
   }
   assert.equal(at("not warming: plan mode").title, "今回は保温しません");
   for (const s of ["work went on after the warm-up", "the warm-up returned no usage"]) assert.equal(at("stopped: " + s).title, "保温を止めています");
+  assert.equal(at("error: boom").reason, "エラーが起きたため");
   assert.match(at("next check at x", { next: Date.now() }).reason, /次の判定は \d+:\d\d/);
   assert.equal(at("next check at x", { next: null }).reason, "いま保温しています"); // 送っている間は、次の時刻が無い
 });

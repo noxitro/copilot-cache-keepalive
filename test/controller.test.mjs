@@ -274,13 +274,13 @@ test("スリープなどで期限を過ぎていたら送らない", async () =>
 });
 
 test("キャッシュに当たらなければ、その待機ではもう送らない。書き直した分を次に読めるように、一言は残す", async () => {
-  const touch = { cacheReadTokens: 17_000, cacheWriteTokens: 83_000 };
+  const touch = { cacheReadTokens: 17_000, cacheWriteTokens: 83_000, inputTokens: 100_300, outputTokens: 5 };
   const r = rig({ touch });
   r.turn();
   r.turn();
   await r.advance(3380);
   assert.deepEqual([r.sent.length, r.truncated.length], [1, 0]);
-  assert.equal(r.entries[0].hit, false);
+  assert.deepEqual([r.entries[0].hit, r.c.status().last.prefix, r.c.status().last.tail], [false, 100_305, 5]); // 残した一言の分まで伸びている
   const again = rig({ touch });
   again.turn();
   again.turn();
