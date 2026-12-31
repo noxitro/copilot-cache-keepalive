@@ -214,9 +214,9 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
     const u = mine.usage;
     const hit = u?.model === before.model && u.read >= 0.8 * (before.prefix - before.tail);
     const alone = u?.calls === 1 && !mine.cut; // 1 回の返事だけで終わった
-    // 時間を決めた延長の 1 回目は残す。直前の応答もキャッシュに入り、後の回でも戻った時でも、書き直さずに済む。
-    // 外れた回も残す。全部を書き直した分は、その一言までそろっていないと次に読めない
-    const keep = alone && w.timed && (!hit || !w.kept);
+    // 外れた回は残す。全部を書き直した分は、その一言までそろっていないと次に読めない。
+    // 時間を決めた延長の 1 回目も残す。直前の応答もキャッシュに入り、後の回でも戻った時でも、書き直さずに済む
+    const keep = alone && (!hit || (w.timed && !w.kept));
     // ほかは、間に何も入っていなければ、保温のやり取りを履歴から消す。人の依頼や、残すべき記録が入っていれば残す(数十トークン)。
     // 作業が終わる瞬間に届いた依頼は、始まるまで「待っている依頼」に出ないことがあるので、0.3 秒待ってから確かめる
     const erase = () => !keep && mine.messageEventId && !mine.foreign && !mine.mixed;
@@ -230,7 +230,7 @@ export function createController({ session, ledger, enabled, gaps, options = DEF
     }
     touching = null;
     const here = wait === w; // 送っている間に依頼が来たら、この待機はもう終わっている
-    if (!u) return here && halt("warm-up returned no usage");
+    if (!u) return here && halt("stopped: the warm-up returned no usage"); // Esc で止めたか、エラーになった
     ledger.add({ ev: "touch", t: u.at / 1000, session: session.sessionId, model: u.model, k: w.k, read: u.read, write: u.write, cost: u.cost, hit, ...mark });
     misses = hit ? 0 : misses + 1;
     if (keep) {

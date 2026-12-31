@@ -273,18 +273,23 @@ test("スリープなどで期限を過ぎていたら送らない", async () =>
   assert.match(r.c.status().status, /too late/);
 });
 
-test("キャッシュに当たらなければ、その待機ではもう送らない", async () => {
-  const r = rig({ touch: { cacheReadTokens: 17_000, cacheWriteTokens: 83_000 } });
+test("キャッシュに当たらなければ、その待機ではもう送らない。書き直した分を次に読めるように、一言は残す", async () => {
+  const touch = { cacheReadTokens: 17_000, cacheWriteTokens: 83_000 };
+  const r = rig({ touch });
   r.turn();
   r.turn();
-  await r.advance(380);
-  r.c.extend(30); // 書き直した分は、消した一言まで続いているので、もう読めない
-  assert.match(last(r).reason, /expired/);
-  await r.advance(3000);
-  assert.equal(r.sent.length, 1);
+  await r.advance(3380);
+  assert.deepEqual([r.sent.length, r.truncated.length], [1, 0]);
   assert.equal(r.entries[0].hit, false);
+  const again = rig({ touch });
+  again.turn();
+  again.turn();
+  await again.advance(380); // 初めの期限は過ぎた。書き直した所から、延長を始められる
+  delete touch.cacheReadTokens;
+  again.c.extend(30);
+  await again.advance(200);
+  assert.deepEqual([again.sent.length, again.truncated.length], [2, 1]); // 直前の応答は、残した一言までに入っている
 
-  const touch = {};
   const some = rig({ touch }); // 続けて 2 回外れたら、その会話ではもう送らない
   some.turn();
   some.turn();
@@ -381,29 +386,40 @@ test("一言への返事で終わらず、道具を使い始めたり autopilot 
       assert.match(r.c.status().status, reason);
       if (extend) assert.deepEqual([last(r).state, r.c.status().status], ["ended", last(r).reason]);
     }
-  const opened = rig({ reply: "tool" });
-  opened.turn();
-  opened.turn();
-  await opened.advance(280);
-  opened.c.refresh(); // 設定画面を開いた時
-  assert.equal(opened.timer, null);
-  assert.match(opened.c.status().status, /went on/);
-  opened.c.extend(600); // 得にならず断った時も、止めた保温は再開しない
-  assert.equal(last(opened).reason, "timed: would-not-pay");
-  assert.equal(opened.timer, null);
-  assert.match(opened.c.status().status, /went on/);
-  const again = rig({ ...off, reply: "tool" });
-  again.turn();
-  again.c.extend(30);
-  await again.advance(400); // 初めの期限は過ぎた。中断した一言で、期限は延びている
-  again.c.extend(30);
-  assert.equal(last(again).state, "running");
+  // 初めの期限を過ぎてから、もう一度頼む。中断した一言でも、当たっていれば期限は延びている。外れていれば、書き直した分は一言と一緒に消したので、もう読めない
+  for (const [touch, state] of [[{}, "running"], [{ cacheReadTokens: 17_000 }, "ended"]]) {
+    const again = rig({ ...off, reply: "tool", touch });
+    again.turn();
+    again.c.extend(30);
+    await again.advance(400);
+    again.c.extend(30);
+    assert.equal(last(again).state, state);
+  }
   const waiting = rig({ reply: "tool", queue: () => waiting.sent.length > 0 }); // 中断すると、待っている人の依頼も消える
   waiting.turn();
   waiting.turn();
   await waiting.advance(280);
   assert.deepEqual([waiting.sent.length, waiting.aborts, waiting.truncated.length], [1, 0, 0]);
   assert.equal(waiting.entries[0].cost, 2.4); // 1.2 が 2 回。2 回呼ばれたら、2 回分を記録する
+});
+
+test("止めて終えた待機は、画面を開いても、延長を断っても再開しない。延長を始めたら続ける", async () => {
+  for (const [setting, reason] of [[{ reply: "tool" }, /went on/], [{ reply: "error" }, /no usage/], [{ touch: { cacheReadTokens: 17_000 } }, /did not hit/]]) {
+    const r = rig(setting); // error は、返事が届く前に Esc で止めた時も同じ
+    r.turn();
+    r.turn();
+    await r.advance(280);
+    const ended = () => assert.deepEqual([r.sent.length, r.timer, reason.test(r.c.status().status)], [1, null, true]);
+    ended();
+    r.c.refresh(); // 設定画面を開いた時
+    ended();
+    r.c.extend(600); // 得にならず、断った
+    assert.equal(last(r).reason, "timed: would-not-pay");
+    ended();
+    r.c.extend(30);
+    await r.advance(300);
+    assert.equal(r.sent.length, 2);
+  }
 });
 
 test("Stop フックが作業を続けさせても、続きだけを取り下げて、保温は続ける", async () => {
