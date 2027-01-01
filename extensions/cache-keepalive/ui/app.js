@@ -24,6 +24,7 @@ const result = (x) => `${credits(x.net)}(${x.touches.toLocaleString("ja-JP")} å›
 function render(s) {
   put("title", s.title);
   put("reason", s.reason);
+  put("caution", s.caution ?? "");
   for (const radio of modes.querySelectorAll("input")) radio.checked = radio.value === s.mode;
   modes.disabled = s.locked;
   const focused = document.activeElement;

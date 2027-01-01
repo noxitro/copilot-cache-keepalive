@@ -38,7 +38,10 @@ test("時間を決めた延長が動いていれば、設定によらず、い�
   const until = Date.now();
   const show = (timed, mode = "off") => describe({ mode, assessment: good, live: { status: "off", timed: { until, ...timed } } });
   assert.match(show({ state: "pending" }).title, /^\d+:\d\d まで延長します$/);
-  assert.match(show({ state: "running", plan: { cost: 12.7, gain: 19.8 } }).reason, /約 7\.1 クレジットの節約の見込み。PC がスリープすると止まります/);
+  const running = show({ state: "running", plan: { cost: 12.7, gain: 19.8 } });
+  assert.equal(running.reason, "約 7.1 クレジットの節約の見込み");
+  assert.equal(running.caution, "PC がスリープすると止まります");
+  assert.equal(show({ state: "pending" }).caution, undefined);
   assert.match(show({ state: "ended", reason: "timed: would-not-pay", plan: { longest: 40 } }).reason, /40 分まで/);
   assert.match(show({ state: "ended", reason: "timed: would-not-pay", plan: { longest: 0 } }).reason, /節約にならない/);
   assert.match(show({ state: "ended", reason: "too late: cache already expired" }).reason, /期限が切れた/);

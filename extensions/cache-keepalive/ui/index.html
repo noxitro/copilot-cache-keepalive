@@ -15,19 +15,23 @@
   <div class="status" role="status">
     <p id="title" class="title"></p>
     <p id="reason" class="note"></p>
+    <p id="caution" class="note"></p>
   </div>
 
   <div id="extend" class="extend" role="group" aria-labelledby="extend-label">
     <span id="extend-label">この会話を延長</span>
-    <button type="button" data-minutes="30">30 分</button>
-    <button type="button" data-minutes="60">1 時間</button>
-    <button type="button" data-minutes="0" hidden>取りやめる</button>
+    <div>
+      <button type="button" data-minutes="30">30 分</button>
+      <button type="button" data-minutes="60">1 時間</button>
+      <button type="button" data-minutes="0" hidden>取りやめる</button>
+    </div>
   </div>
 
-  <fieldset id="modes" aria-describedby="message">
-    <legend class="sr-only">設定</legend>
+  <fieldset id="modes" aria-describedby="about message">
+    <legend>自動の保温(すべての会話)</legend>
+    <p id="about" class="note">キャッシュ切れで次の依頼が割高になるのを防ぐ</p>
     <label><input type="radio" name="mode" value="auto"><span>おまかせ<small>試算で節約できる時だけ保温</small></span></label>
-    <label><input type="radio" name="mode" value="on"><span>オン<small>試算によらず、1 回ごとに判断</small></span></label>
+    <label><input type="radio" name="mode" value="on"><span>オン<small>試算が赤字でも、得になりそうな回は保温</small></span></label>
     <label><input type="radio" name="mode" value="off"><span>オフ</span></label>
   </fieldset>
   <p id="message" class="note" role="alert"></p>
