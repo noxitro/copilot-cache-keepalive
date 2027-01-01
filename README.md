@@ -132,7 +132,7 @@ keepalive.extend(60); // 分。0 で取りやめる
 
 ### 画面で設定する
 
-<img src="docs/settings.png" width="360" alt="設定画面。今の状態、この会話を 30 分か 1 時間延ばすボタン、おまかせ・オン・オフの選択、直近 90 日の試算、これまでの実績が並ぶ">
+<img src="docs/settings.png" width="380" alt="設定画面。今の状態、この会話を 30 分か 1 時間延ばすボタン、すべての会話に効くおまかせ・オン・オフの選択、直近 90 日の試算、これまでの実績が並ぶ">
 
 - Copilot app: セッションの canvas の一覧から「キャッシュの保温」を開きます。
 - Copilot CLI: `/cache-keepalive` と打つと、別の窓で開きます。

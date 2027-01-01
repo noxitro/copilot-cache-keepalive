@@ -40,11 +40,10 @@ export function describeTimed(t) {
   return { title, reason: LIVE.find(([re]) => re.test(t.reason))?.[1](t)[1] ?? "エラーが起きたため" };
 }
 
-/** 画面の一番上に出す { title, reason }。reason は無ければ空。 */
+/** 画面の一番上に出す { title, reason }。reason は無ければ空。延長の間だけ、気をつけること(caution)も付ける。 */
 export function describe({ mode, assessment: a, live }) {
   if (live.timed) {
-    const { title, reason } = describeTimed(live.timed);
-    return { title, reason: live.timed.state === "running" ? `${reason}。PC がスリープすると止まります` : reason };
+    return { ...describeTimed(live.timed), ...(live.timed.state === "running" && { caution: "PC がスリープすると止まります" }) };
   }
   if (mode === "off") return { title: "保温はオフです", reason: "" };
   if (mode === "auto" && !a.evidence) {
