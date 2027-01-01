@@ -6,8 +6,8 @@
     {
       "name": "cache-keepalive",
       "source": "./",
-      "description": "Keeps the prompt cache warm while a session waits for you, only when your own usage history says it lowers total AI credits.",
-      "version": "0.1.0"
+      "description": "Keeps the prompt cache warm while a session waits for you, only when your own usage history says it lowers total AI credits, or for a set time when you step away.",
+      "version": "0.3.0"
     }
   ]
 }

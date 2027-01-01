@@ -20,22 +20,27 @@ export function openLedger(dir = join(copilotHome(), "cache-keepalive")) {
   };
   return {
     file,
+    requests: join(dir, "extend.json"), // ほかのツールからの合図(extend.mjs)
     read,
     add(entry) {
       mkdirSync(dir, { recursive: true });
       appendFileSync(file, JSON.stringify(entry) + "\n", "utf8");
     },
     touches: () => read().filter((x) => x.ev === "touch"),
-    summary(sinceSec = 0) {
+    /** timed: false なら、時間を決めて延ばした分を除く。同じ待機に見込みによる保温も混ざっていれば、その分の節約(rest)だけを数える。 */
+    summary(sinceSec = 0, { timed = true } = {}) {
       const s = { touches: 0, spent: 0, saved: 0, recovered: 0, misses: 0 };
       for (const x of read()) {
         if (x.t < sinceSec) continue;
+        const other = x.timed && !timed;
+        const saved = other ? x.rest : x.saved;
         if (x.ev === "touch") {
+          if (other) continue;
           s.touches++;
           s.spent += x.cost;
           if (!x.hit) s.misses++;
-        } else if (x.ev === "return" && x.saved > 0) {
-          s.saved += x.saved;
+        } else if (x.ev === "return" && saved > 0) {
+          s.saved += saved;
           s.recovered++;
         }
       }
@@ -43,7 +48,8 @@ export function openLedger(dir = join(copilotHome(), "cache-keepalive")) {
     },
     mode() {
       try {
-        return JSON.parse(readFileSync(config, "utf8")).mode ?? "auto";
+        const { mode } = JSON.parse(readFileSync(config, "utf8"));
+        return /^(auto|on|off)$/.test(mode) ? mode : "auto";
       } catch {
         return "auto";
       }

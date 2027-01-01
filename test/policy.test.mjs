@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULTS, decide, economics, inWindow, returnRate } from "../extensions/cache-keepalive/policy.mjs";
+import { DEFAULTS, decide, economics, inWindow, planFor, returnRate } from "../extensions/cache-keepalive/policy.mjs";
 import { lossProbability, replay } from "../extensions/cache-keepalive/replay.mjs";
 
 const sonnet = { read: 10, write: 250, output: 1000 };
@@ -11,6 +11,23 @@ test("費用と節約は手計算と合う", () => {
   const e = economics({ prefix: 100_000, tail: 1000, price: sonnet });
   assert.ok(Math.abs(e.cost - (99_000 * 10 + 1065 * 250 + 30 * 1000) / 1e6) < 1e-9);
   assert.ok(Math.abs(e.gain - ((100_000 - 1000 - 17_000) * 240) / 1e6) < 1e-9);
+});
+
+test("時間を決めた延長: 要る回数と、得になる一番長い時間", () => {
+  const x = { prefix: 100_000, tail: 500, price: sonnet };
+  const at = (minutes, ttl, y = {}) => planFor({ ...x, ttl, aheadSec: minutes * 60, leftSec: ttl - 20, ...y });
+  assert.deepEqual([2, 3, 30, 60].map((m) => at(m, 300).touches), [0, 1, 7, 13]); // 押すまでの 20 秒と、遅れて戻る 2 分も覆う
+  assert.deepEqual([27, 28, 30, 60].map((m) => at(m, 1800).touches), [0, 1, 1, 2]);
+  const { longest } = at(1, 300);
+  assert.equal(longest % 5, 0);
+  assert.equal(at(longest, 300).pays, true);
+  assert.equal(at(longest + 10, 300).pays, false);
+  const { touches, cost, gain } = at(longest, 300);
+  assert.ok(cost * DEFAULTS.safety <= gain && touches > 0);
+  const hour = at(60, 300, { tail: 4000 });
+  assert.equal(hour.cost, hour.first + 12 * hour.next);
+  assert.ok(Math.abs(hour.first - hour.next - (4000 * (sonnet.write - sonnet.read)) / 1e6) < 1e-9); // 直前の応答を書くのは 1 回だけ
+  assert.deepEqual([at(30, 300, { prefix: 15_000 }).pays, at(30, 300, { prefix: 15_000 }).longest], [false, 0]); // 共通の部分しか無い
 });
 
 test("救える区間は、前の保温の期限の後から今回の保温の期限まで", () => {

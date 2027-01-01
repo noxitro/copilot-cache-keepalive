@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>キャッシュの保温</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<main hidden>
+  <h1 class="sr-only">キャッシュの保温</h1>
+  <div class="status" role="status">
+    <p id="title" class="title"></p>
+    <p id="reason" class="note"></p>
+  </div>
+
+  <div id="extend" class="extend" role="group" aria-labelledby="extend-label">
+    <span id="extend-label">この会話を延長</span>
+    <button type="button" data-minutes="30">30 分</button>
+    <button type="button" data-minutes="60">1 時間</button>
+    <button type="button" data-minutes="0" hidden>取りやめる</button>
+  </div>
+
+  <fieldset id="modes" aria-describedby="message">
+    <legend class="sr-only">設定</legend>
+    <label><input type="radio" name="mode" value="auto"><span>おまかせ<small>試算で節約できる時だけ保温</small></span></label>
+    <label><input type="radio" name="mode" value="on"><span>オン<small>試算によらず、1 回ごとに判断</small></span></label>
+    <label><input type="radio" name="mode" value="off"><span>オフ</span></label>
+  </fieldset>
+  <p id="message" class="note" role="alert"></p>
+
+  <dl>
+    <div id="extended-row" hidden><dt>前回の延長</dt><dd id="extended"></dd></div>
+    <div><dt>直近 90 日の試算</dt><dd id="estimate"></dd></div>
+    <div><dt>これまでの実績</dt><dd id="actual"></dd></div>
+  </dl>
+</main>
+</body>
+</html>
