@@ -1,17 +1,29 @@
 const $ = (id) => document.getElementById(id);
 const main = document.querySelector("main");
+const mode = $("mode");
 const modes = $("modes");
 const extend = $("extend");
 let saving = false;
-let saveError = "";
+let open = false; // メニューを開いているか
+let failure = {}; // 失敗の知らせを出す所と文
 
 // 同じ文は書き直さない(読み上げが繰り返されるため)
 const put = (id, text) => {
   if ($(id).textContent !== text) $(id).textContent = text;
 };
-const message = (text, error = false) => {
-  $("message").toggleAttribute("data-error", error);
-  put("message", text);
+const message = (id, text, error = false) => {
+  $(id).toggleAttribute("data-error", error);
+  put(id, text);
+};
+const lock = (locked) => {
+  mode.disabled = locked;
+  if (locked && open) modes.hidePopover();
+};
+const show = (value) => {
+  for (const item of modes.querySelectorAll("button")) {
+    item.setAttribute("aria-checked", item.dataset.mode === value);
+    if (item.dataset.mode === value) put("mode-now", item.dataset.name);
+  }
 };
 const number = new Intl.NumberFormat("ja-JP", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const credits = (net) => {
@@ -25,15 +37,17 @@ function render(s) {
   put("title", s.title);
   put("reason", s.reason);
   put("caution", s.caution ?? "");
-  for (const radio of modes.querySelectorAll("input")) radio.checked = radio.value === s.mode;
-  modes.disabled = s.locked;
+  show(s.mode);
+  lock(s.locked);
   const focused = document.activeElement;
   for (const b of extend.querySelectorAll("button")) {
     b.hidden = (b.dataset.minutes === "0") !== s.extending;
     b.disabled = s.extendLocked;
   }
   if (extend.contains(focused) && focused.hidden) extend.querySelector("button:not([hidden])").focus(); // 押したボタンが入れ替わったら、代わりへ移す
-  message(s.locked ? "環境変数 COPILOT_CACHE_KEEPALIVE で固定されています" : saveError, !s.locked && saveError !== "");
+  const failed = (id) => (failure.id === id ? failure.text : "");
+  message("message", s.locked ? "環境変数 COPILOT_CACHE_KEEPALIVE で固定されています" : failed("message"), !s.locked && failed("message") !== "");
+  message("extend-message", failed("extend-message"), true);
   put("estimate", s.estimate ? `${credits(s.estimate.net)}(${number.format(Math.abs(s.estimate.percent))}%)` : "記録なし");
   $("extended-row").hidden = !s.extended;
   if (s.extended) put("extended", result(s.extended));
@@ -49,16 +63,17 @@ async function load() {
     const s = await r.json();
     if (!saving) render(s);
   } catch {
-    modes.disabled = true;
+    lock(true);
     for (const b of extend.querySelectorAll("button")) b.disabled = true;
-    message("接続が切れました。画面を開き直してください", true);
+    message("extend-message", "");
+    message("message", "接続が切れました。画面を開き直してください", true);
     main.hidden = false;
   }
 }
 
-async function post(path, body, failed) {
+async function post(path, body, id, text) {
   saving = true;
-  saveError = "";
+  failure = {};
   try {
     const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!r.ok) throw new Error();
@@ -66,15 +81,50 @@ async function post(path, body, failed) {
     saving = false;
   } catch {
     saving = false;
-    saveError = failed;
+    failure = { id, text };
     await load();
   }
 }
-modes.addEventListener("change", (e) => post("mode", { mode: e.target.value }, "保存できませんでした。もう一度選んでください"));
+// 選択肢のメニュー。開くとボタンのすぐ下(下が狭ければ上)に出し、今の設定から矢印キーで選べる
+modes.addEventListener("beforetoggle", (e) => {
+  if (e.newState !== "open") return;
+  const at = mode.getBoundingClientRect();
+  const under = innerHeight - at.bottom;
+  const up = under < 200 && at.top > under;
+  modes.style.inset = `${up ? "auto" : `${at.bottom + 4}px`} ${document.documentElement.clientWidth - at.right}px ${up ? `${innerHeight - at.top + 4}px` : "auto"} auto`;
+  modes.style.maxHeight = `${(up ? at.top : under) - 12}px`;
+});
+modes.addEventListener("toggle", (e) => {
+  open = e.newState === "open";
+  if (open) modes.querySelector("[aria-checked=true]").focus({ preventScroll: true });
+});
+modes.addEventListener("keydown", (e) => {
+  const items = [...modes.querySelectorAll("button")];
+  const at = items.indexOf(document.activeElement);
+  const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: -1 }[e.key];
+  if (e.key === "Tab") modes.hidePopover();
+  if (to === undefined) return;
+  e.preventDefault();
+  items.at(to % items.length).focus();
+});
+modes.addEventListener("click", (e) => {
+  const item = e.target.closest("button");
+  if (!item) return;
+  modes.hidePopover();
+  if (item.getAttribute("aria-checked") === "true") return;
+  show(item.dataset.mode); // 返事を待つ間に選び直しても、取り違えない
+  post("mode", { mode: item.dataset.mode }, "message", "保存できませんでした。もう一度選んでください");
+});
+mode.addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  e.preventDefault();
+  modes.showPopover({ source: mode });
+});
+for (const type of ["scroll", "resize"]) addEventListener(type, () => open && modes.hidePopover()); // ボタンから離れた所に残さない
 extend.addEventListener("click", (e) => {
   if (e.detail > 1) return; // ダブルクリックの 2 回目は、入れ替わった「取りやめる」に当たる
   const { minutes } = e.target.dataset;
-  if (minutes) post("extend", { minutes: Number(minutes) }, "変えられませんでした。もう一度押してください");
+  if (minutes) post("extend", { minutes: Number(minutes) }, "extend-message", "変えられませんでした。もう一度押してください");
 });
 
 load();
