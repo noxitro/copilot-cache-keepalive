@@ -18,23 +18,29 @@
     <p id="caution" class="note"></p>
   </div>
 
-  <div id="extend" class="extend" role="group" aria-labelledby="extend-label">
-    <span id="extend-label">この会話を延長</span>
-    <div>
+  <div id="extend" class="row" role="group" aria-labelledby="extend-label">
+    <span id="extend-label" class="name">この会話を延長</span>
+    <div class="do">
       <button type="button" data-minutes="30">30 分</button>
       <button type="button" data-minutes="60">1 時間</button>
       <button type="button" data-minutes="0" hidden>取りやめる</button>
     </div>
+    <p id="extend-message" class="note" role="alert"></p>
   </div>
 
-  <fieldset id="modes" aria-describedby="about message">
-    <legend>自動の保温(すべての会話)</legend>
-    <p id="about" class="note">キャッシュ切れで次の依頼が割高になるのを防ぐ</p>
-    <label><input type="radio" name="mode" value="auto"><span>おまかせ<small>試算で節約できる時だけ保温</small></span></label>
-    <label><input type="radio" name="mode" value="on"><span>オン<small>試算が赤字でも、得になりそうな回は保温</small></span></label>
-    <label><input type="radio" name="mode" value="off"><span>オフ</span></label>
-  </fieldset>
-  <p id="message" class="note" role="alert"></p>
+  <div class="row">
+    <div class="name">
+      <span id="mode-label">自動の保温(すべての会話)</span>
+      <p id="about" class="note">キャッシュ切れで次の依頼が割高になるのを防ぐ</p>
+    </div>
+    <button type="button" id="mode" class="opens" popovertarget="modes" aria-haspopup="menu" aria-labelledby="mode-label mode-now" aria-describedby="about message"><span id="mode-now"></span></button>
+    <p id="message" class="note" role="alert"></p>
+  </div>
+  <div id="modes" popover role="menu" aria-labelledby="mode-label">
+    <button type="button" role="menuitemradio" tabindex="-1" data-mode="auto" data-name="おまかせ"><span>おまかせ<small>試算で節約できる時だけ保温</small></span></button>
+    <button type="button" role="menuitemradio" tabindex="-1" data-mode="on" data-name="オン"><span>オン<small>試算が赤字でも、得になりそうな回は保温</small></span></button>
+    <button type="button" role="menuitemradio" tabindex="-1" data-mode="off" data-name="オフ"><span>オフ</span></button>
+  </div>
 
   <dl>
     <div id="extended-row" hidden><dt>前回の延長</dt><dd id="extended"></dd></div>

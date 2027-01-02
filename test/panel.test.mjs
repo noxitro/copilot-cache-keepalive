@@ -54,6 +54,7 @@ test("設定画面: ダブルクリックの 2 回目は受けず、普通のク
   runInNewContext(readFileSync(new URL("../extensions/cache-keepalive/ui/app.js", import.meta.url), "utf8"), {
     Intl,
     setInterval() {},
+    addEventListener() {},
     document: { getElementById: () => element, querySelector: () => element, addEventListener() {} },
     fetch: async (path, x) => {
       if (x) sent.push(x.body);
@@ -70,7 +71,7 @@ test("設定画面: 前回の延長は、延ばした会話だけに出す", asy
     const all = {};
     const get = (id) => (all[id] ??= { textContent: "", toggleAttribute() {}, querySelectorAll: () => [], contains: () => false, addEventListener() {} });
     const state = { title: "", reason: "", mode: "auto", estimate: null, actual: { touches: 0 }, extended };
-    runInNewContext(code, { Intl, setInterval() {}, document: { getElementById: get, querySelector: () => get("main"), addEventListener() {} }, fetch: async () => ({ ok: true, json: async () => state }) });
+    runInNewContext(code, { Intl, setInterval() {}, addEventListener() {}, document: { getElementById: get, querySelector: () => get("main"), addEventListener() {} }, fetch: async () => ({ ok: true, json: async () => state }) });
     await new Promise(setImmediate);
     return [all["extended-row"].hidden, all.extended?.textContent];
   };
